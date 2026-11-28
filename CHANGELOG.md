@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.4 - 2026-11-28
+
+### Changed
+- **The accelerator runs Immich on Node.js 24 instead of 22.** Node 24 is the version Immich itself pins, and Homebrew has deprecated node@22, so `brew upgrade` warned about it on every run (end of life 2027-04-30). The formula now depends on node@24, and `start` switches to it once it is installed. An install that only has node@22 keeps working. A node@24 install that no longer runs, such as one left behind when Homebrew upgraded one of its libraries, is skipped instead of breaking the worker. Thanks to @NorthernMan54 for the report (#208).
+
 ## 1.18.3 - 2026-11-26
 
 ### Changed

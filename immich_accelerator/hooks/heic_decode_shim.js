@@ -642,8 +642,7 @@ Module._load = function (request, parent, isMain) {
 // build, so that import never reaches Module._load (#191). Resolve the import
 // exactly as Node would, then hand Immich a bridge module that imports that
 // same URL and exports wrappedSharp() of it. Nothing here depends on which
-// formats Sharp ships. registerHooks exists on Node 22.15+ (Homebrew's
-// node@22 has it).
+// formats Sharp ships. registerHooks exists on Node 22.15+ and 24.
 const ESM_BRIDGE = require('url').pathToFileURL(
     require('path').join(__dirname, 'sharp_esm_bridge.mjs')
 );

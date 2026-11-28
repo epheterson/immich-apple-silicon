@@ -560,14 +560,15 @@ def report_selftest(result: dict) -> None:
 LOG_MAX_BYTES = 200 * 1024 * 1024  # rotate a service log once it exceeds 200 MB
 LOG_KEEP_TAIL_LINES = 2000  # lines of recent context preserved across a rotate
 
-# Node.js majors Immich 2.7.x + sharp@0.34.5 are known to work with.
-# Immich pins engines.node=24.x; sharp's native addons break with
-# NODE_MODULE_VERSION mismatches on node 25+. Homebrew's default
-# `node` formula tracks mainline (currently 25.x), so we pin to the
-# closest LTS available as a keg-only bottle (node@22). Raise this
-# range when Immich bumps engines in a new major release AND sharp
-# ships a prebuilt for the new node major.
-SUPPORTED_NODE_MAJORS = (22, 24)
+# Node.js majors the worker runs on, most preferred first. Immich pins
+# engines.node=24.x, and Homebrew's default `node` formula tracks mainline,
+# which is past what Immich supports, so the formula depends on the keg-only
+# node@24 LTS. 22 is still accepted so an install that has not upgraded keeps
+# working, but Homebrew deprecated node@22 in 2026-11 (end of life
+# 2027-04-30), so nothing installs it any more (#208). Raise this when Immich
+# bumps engines in a new major release.
+SUPPORTED_NODE_MAJORS = (24, 22)
+PREFERRED_NODE_FORMULA = f"node@{SUPPORTED_NODE_MAJORS[0]}"
 
 # How long the ML service may hold a live PID while answering nothing before
 # reconcile_ml stops believing it and restarts it. Generous on purpose: a cold
@@ -1036,22 +1037,22 @@ def _node_major_version(node_path: str) -> int | None:
 def find_node() -> str:
     """Return a node binary whose major version is in SUPPORTED_NODE_MAJORS.
 
-    Homebrew's default `node` formula tracks the current mainline
-    (25.x as of 2026-04), which breaks sharp's native addons with
-    NODE_MODULE_VERSION mismatches. We prefer the keg-only LTS
-    node@22 (closest available bottle) first, fall through to any
-    other keg-only formula we might add later, and only accept
-    /opt/homebrew/bin/node if its actual reported version is in the
-    supported range.
+    Homebrew's default `node` formula tracks the current mainline, which
+    is past what Immich supports. Keg-only LTS formulas are tried in
+    SUPPORTED_NODE_MAJORS order (node@24, then node@22), each only if
+    it actually runs and reports its own major, and /opt/homebrew/bin/node
+    is only accepted if its actual reported version is in the supported
+    range.
 
-    If nothing compatible is present, install node@22 via Homebrew.
+    If nothing compatible is present, install node@24 via Homebrew.
     """
-    keg_candidates = [
-        f"/opt/homebrew/opt/node@{major}/bin/node" for major in SUPPORTED_NODE_MAJORS
-    ]
     fallback_candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
-    for p in keg_candidates:
-        if os.path.isfile(p):
+    # A keg has to run, not just exist: a keg left behind when Homebrew
+    # upgraded one of its libraries fails at dyld load, and choosing it
+    # over a working node@22 would keep the worker from starting.
+    for major in SUPPORTED_NODE_MAJORS:
+        p = f"/opt/homebrew/opt/node@{major}/bin/node"
+        if os.path.isfile(p) and _node_major_version(p) == major:
             return p
     for p in fallback_candidates:
         if os.path.isfile(p):
@@ -1059,12 +1060,12 @@ def find_node() -> str:
             if major is not None and major in SUPPORTED_NODE_MAJORS:
                 return p
     # Nothing compatible — install the closest LTS we support.
-    if _brew_install("node@22"):
-        p = "/opt/homebrew/opt/node@22/bin/node"
+    if _brew_install(PREFERRED_NODE_FORMULA):
+        p = f"/opt/homebrew/opt/{PREFERRED_NODE_FORMULA}/bin/node"
         if os.path.isfile(p):
             return p
     raise RuntimeError(
-        "Node.js (version 22 or 24) not found. " "Install with: brew install node@22"
+        f"Node.js (version 24 or 22) not found. Install with: brew install {PREFERRED_NODE_FORMULA}"
     )
 
 
@@ -1086,7 +1087,7 @@ def find_npm() -> str:
     return find_binary(
         "npm",
         ["/opt/homebrew/bin/npm", "/usr/local/bin/npm"],
-        "Install with: brew install node@22",
+        f"Install with: brew install {PREFERRED_NODE_FORMULA}",
     )
 
 
@@ -1679,11 +1680,11 @@ def _check_node_engines_compat(server_dir: Path | str, node: str) -> tuple[bool,
         return False, (
             f"node {actual_major}.x is incompatible with Immich's "
             f"engines.node={engines} (accelerator supports "
-            f"{SUPPORTED_NODE_MAJORS}). Install: brew install node@22"
+            f"{SUPPORTED_NODE_MAJORS}). Install: brew install {PREFERRED_NODE_FORMULA}"
         )
     return False, (
         f"node {actual_major}.x is outside the accelerator-supported "
-        f"range {SUPPORTED_NODE_MAJORS}. Install: brew install node@22"
+        f"range {SUPPORTED_NODE_MAJORS}. Install: brew install {PREFERRED_NODE_FORMULA}"
     )
 
 
@@ -5161,11 +5162,11 @@ def _setup_manual(_args):
     template = {
         "version": "IMMICH_VERSION (e.g. 2.6.3)",
         "server_dir": str(DATA_DIR / "server" / "VERSION"),
-        # node@22 is the LTS we pin for sharp ABI compat. `start`
+        # node@24 is the LTS the formula depends on. `start`
         # re-resolves via find_node() on every run, so setting this
         # to the wrong path is self-healing — but picking the right
         # default keeps the manual config honest.
-        "node": "/opt/homebrew/opt/node@22/bin/node",
+        "node": "/opt/homebrew/opt/node@24/bin/node",
         "immich_url": "http://YOUR_IMMICH_HOST:2283",
         "db_hostname": "YOUR_DB_HOST",
         "db_port": "5432",
@@ -6416,7 +6417,7 @@ def _cmd_start(args):
             log.error(
                 "The worker cannot start without a working Sharp binding. "
                 "If you just ran `brew upgrade`, revert to a supported node "
-                "LTS: brew install node@22"
+                f"LTS: brew install {PREFERRED_NODE_FORMULA}"
             )
             return
 

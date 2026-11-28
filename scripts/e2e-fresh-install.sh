@@ -40,27 +40,23 @@ set -euo pipefail
 
 eval "$(/opt/homebrew/bin/brew shellenv)"
 
-# Ensure node@22 is on PATH. Immich 2.7.4's package.json pins
-# engines.node = 24.14.1; sharp@0.34.5's prebuilt native bindings
-# and node-gyp builds are tested up to node 24. node 25 (the default
-# `brew install node` ships) breaks sharp's native addon load with
-# NODE_MODULE_VERSION mismatch, which surfaces later as a worker
-# crash at `require('sharp')` that LOOKS like a Sharp-install bug
-# but is really a node-version incompat. Homebrew has no node@24
-# bottle yet — node@22 is the closest LTS that passes Immich's
-# engines check and compiles sharp cleanly. One-time install
-# (~60s); subsequent runs in the same clone are no-ops.
-if [ ! -x "/opt/homebrew/opt/node@22/bin/node" ]; then
-    printf '[e2e] installing node@22 (Immich engines.node=24, fresh node=25 breaks sharp)\n'
+# Ensure node@24 is on PATH. Immich's package.json pins
+# engines.node = 24.x, and the default `brew install node` tracks
+# mainline, which breaks sharp's native addon load with a
+# NODE_MODULE_VERSION mismatch that surfaces later as a worker crash
+# at `require('sharp')`. One-time install (~60s); subsequent runs in
+# the same clone are no-ops.
+if [ ! -x "/opt/homebrew/opt/node@24/bin/node" ]; then
+    printf '[e2e] installing node@24 (Immich engines.node=24)\n'
     HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 \
-        brew install --quiet node@22 || {
-            echo "node@22 install failed"
+        brew install --quiet node@24 || {
+            echo "node@24 install failed"
             exit 2
         }
 fi
-# node@22 is keg-only — prepend its bin dir so the plain `node`
-# name resolves to 22, not the 25 that `brew install node` shipped.
-export PATH="/opt/homebrew/opt/node@22/bin:$PATH"
+# node@24 is keg-only: prepend its bin dir so the plain `node`
+# name resolves to 24, not whatever `brew install node` shipped.
+export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 NODE_VER=$(node --version 2>/dev/null || echo "missing")
 printf '[e2e] node version on PATH: %s\n' "$NODE_VER"
 case "$NODE_VER" in
@@ -115,7 +111,7 @@ log "  CLI --version reports $ACTUAL_VER (matches VERSION file)"
 # 1b. find_node() returns a node in SUPPORTED_NODE_MAJORS.
 #     Regression guard: v1.4.x shipped find_node() that would happily
 #     return /opt/homebrew/bin/node pointing at node 25, which breaks
-#     sharp. The fix filters by major version and installs node@22
+#     sharp. The fix filters by major version and installs node@24
 #     if nothing compatible is present. This asserts the guard works
 #     on a real brew-bottled layout — not just mocked in unit tests.
 # -------------------------------------------------------------------
@@ -174,7 +170,7 @@ print(f'server_dir: {server_dir}')
 #     extracted server. This is the direct regression guard for the
 #     sharp-breaks-on-node-25 class. download_immich_server already
 #     calls _rebuild_sharp, so by this point Sharp should load
-#     cleanly under node@22. If not, the worker can't start.
+#     cleanly under node@24. If not, the worker can't start.
 # -------------------------------------------------------------------
 log "step 3b: sharp preflight against extracted server"
 PYTHONPATH="$SRC_DIR" "$PY" -c "
