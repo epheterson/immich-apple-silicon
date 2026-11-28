@@ -16,6 +16,7 @@ import ctypes
 import errno
 import fcntl
 import functools
+import http.client
 import json
 import logging
 import os
@@ -4091,7 +4092,11 @@ def _detect_docker_media_prefix(base_url: str, api_key: str) -> str | None:
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read())
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError):
+    # OSError, not just URLError: an Immich that is still booting accepts the
+    # connection and resets it mid-response, which urllib raises as a bare
+    # ConnectionResetError (or http.client.RemoteDisconnected). Uncaught, it
+    # took `watch` down with it every ten seconds until Immich answered.
+    except (OSError, http.client.HTTPException, ValueError):
         return None
 
     items = []
@@ -4161,7 +4166,7 @@ def _fetch_external_libraries(base_url: str, api_key: str) -> list[dict]:
             data = json.loads(resp.read())
         if isinstance(data, list):
             return [lib for lib in data if isinstance(lib, dict)]
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError):
+    except (OSError, http.client.HTTPException, ValueError):  # see _detect_docker_media_prefix
         pass
     return []
 

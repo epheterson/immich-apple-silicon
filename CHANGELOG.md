@@ -5,6 +5,9 @@
 ### Changed
 - **The accelerator runs Immich on Node.js 24 instead of 22.** Node 24 is the version Immich itself pins, and Homebrew has deprecated node@22, so `brew upgrade` warned about it on every run (end of life 2027-04-30). The formula now depends on node@24, and `start` switches to it once it is installed. An install that only has node@22 keeps working. A node@24 install that no longer runs, such as one left behind when Homebrew upgraded one of its libraries, is skipped instead of breaking the worker. Thanks to @NorthernMan54 for the report (#208).
 
+### Fixed
+- **The watcher no longer crash-loops while the Immich server is still booting.** A split install checks its path mapping against Immich's API before starting the worker, and an Immich that accepts the connection but resets it mid-boot raised an error that killed `watch`. launchd restarted it every ten seconds until Immich answered, leaving a traceback in the log each time. It now treats that the same as an unreachable Immich.
+
 ## 1.18.3 - 2026-11-26
 
 ### Changed
