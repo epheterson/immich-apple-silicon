@@ -1061,10 +1061,16 @@ def find_node() -> str:
             if major is not None and major in SUPPORTED_NODE_MAJORS:
                 return p
     # Nothing compatible — install the closest LTS we support.
-    if _brew_install(PREFERRED_NODE_FORMULA):
-        p = f"/opt/homebrew/opt/{PREFERRED_NODE_FORMULA}/bin/node"
-        if os.path.isfile(p):
-            return p
+    keg = f"/opt/homebrew/opt/{PREFERRED_NODE_FORMULA}/bin/node"
+    broken = os.path.isfile(keg)  # there but does not run: install is a no-op
+    if not broken and _brew_install(PREFERRED_NODE_FORMULA):
+        if _node_major_version(keg) == SUPPORTED_NODE_MAJORS[0]:
+            return keg
+    if broken:
+        raise RuntimeError(
+            f"{keg} is installed but does not run, usually because Homebrew "
+            f"upgraded a library it links. Fix with: brew reinstall {PREFERRED_NODE_FORMULA}"
+        )
     raise RuntimeError(
         f"Node.js (version 24 or 22) not found. Install with: brew install {PREFERRED_NODE_FORMULA}"
     )

@@ -1478,6 +1478,22 @@ class TestNodeVersionPreflight:
         ):
             assert find_node() == "/opt/homebrew/opt/node@22/bin/node"
 
+    def test_find_node_says_reinstall_when_only_a_broken_node_24_exists(self):
+        """brew install is a no-op on an installed keg, so a node@24 that
+        does not run, with nothing else usable, must name the fix rather
+        than return the dead binary."""
+        with (
+            patch(
+                "immich_accelerator.__main__.os.path.isfile",
+                side_effect=lambda p: p == "/opt/homebrew/opt/node@24/bin/node",
+            ),
+            patch("immich_accelerator.__main__._node_major_version", return_value=None),
+            patch("immich_accelerator.__main__._brew_install") as mock_brew,
+        ):
+            with pytest.raises(RuntimeError, match="brew reinstall node@24"):
+                find_node()
+            mock_brew.assert_not_called()
+
     def test_rebuild_sharp_raises_when_sharp_missing(self, tmp_path):
         """_rebuild_sharp used to swallow failures and log a warning,
         letting the worker crash opaquely later. The fix makes it raise.
@@ -1527,7 +1543,8 @@ class TestNodeVersionPreflight:
                 return True
 
             mock_isfile.side_effect = fake_isfile
-            mock_ver.return_value = 25  # brew default node is too new
+            # brew's default node is too new; the freshly installed keg runs.
+            mock_ver.side_effect = lambda p: 24 if p == "/opt/homebrew/opt/node@24/bin/node" else 25
             mock_brew.side_effect = fake_brew_install
             result = find_node()
             assert result == "/opt/homebrew/opt/node@24/bin/node"
