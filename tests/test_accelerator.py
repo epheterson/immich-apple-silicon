@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import http.client
 import json
 import os
 import signal
@@ -1637,6 +1638,26 @@ class TestDetectDockerMediaPrefix:
             ]
         )
         assert got == "/mnt/photos"
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ConnectionResetError(54, "Connection reset by peer"),
+            http.client.RemoteDisconnected("closed"),
+        ],
+    )
+    def test_booting_immich_is_unknown_not_a_crash(self, error):
+        """An Immich that is still booting accepts the connection and drops
+        it mid-response. That is "don't know", like any unreachable Immich:
+        raising took `watch` down every ten seconds until Immich answered."""
+        from immich_accelerator.__main__ import (
+            _detect_docker_media_prefix,
+            _fetch_external_libraries,
+        )
+
+        with patch("urllib.request.urlopen", side_effect=error):
+            assert _detect_docker_media_prefix("http://nas:2283", "key") is None
+            assert _fetch_external_libraries("http://nas:2283", "key") == []
 
     def test_only_external_returns_none(self):
         """All external → don't know, don't block."""

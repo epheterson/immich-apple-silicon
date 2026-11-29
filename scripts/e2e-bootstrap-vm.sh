@@ -156,11 +156,11 @@ if ! command -v brew >/dev/null 2>&1; then
     echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
 fi
 eval "$(/opt/homebrew/bin/brew shellenv)"
-# node@22 specifically — Immich 2.7.4 pins engines.node=24.14.1 and
-# sharp@0.34.5 native addons won't load on the brew-default node 25.
-# node@22 is keg-only so it must be linked explicitly via PATH order.
-brew install --quiet python@3.11 git vips node@22 libpq
-export PATH="/opt/homebrew/opt/node@22/bin:$PATH"
+# node@24 specifically: Immich pins engines.node=24.x and the brew-default
+# node tracks mainline. node@24 is keg-only so it must be linked
+# explicitly via PATH order.
+brew install --quiet python@3.11 git vips node@24 libpq
+export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 # Dashboard + stub ML service deps pre-installed so per-run E2E
 # doesn't hit PyPI and doesn't need to build heavy ML wheels at
 # test time. This set covers:

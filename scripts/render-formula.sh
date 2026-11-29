@@ -68,11 +68,10 @@ class ImmichAccelerator < Formula
 ${NATIVE_RESOURCE}${SERVICE_RESOURCE}
   depends_on :macos
   depends_on arch: :arm64
-  # node@22 is the keg-only LTS that satisfies Immich's
+  # node@24 is the keg-only LTS that satisfies Immich's
   # engines.node pin. The default node formula tracks
-  # mainline (currently 25.x) which breaks sharp's native
-  # addons with NODE_MODULE_VERSION mismatches.
-  depends_on "node@22"
+  # mainline, which is past what Immich supports.
+  depends_on "node@24"
   depends_on "vips"
   depends_on "libpq"
   depends_on "python@3.11"

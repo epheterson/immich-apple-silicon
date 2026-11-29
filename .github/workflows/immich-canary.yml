@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the runtime the worker uses
-        run: brew install node@22 vips libpq
+        run: brew install node@24 vips libpq
 
       - name: Self-test
         id: selftest

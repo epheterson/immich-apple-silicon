@@ -1189,9 +1189,10 @@ class TestNodeVersionPreflight:
     PR time instead of in the wild.
     """
 
-    def test_supported_majors_includes_22(self):
-        # node@22 is the keg-only LTS we depend_on in the formula.
-        # If we ever drop 22, the formula must be updated in lockstep.
+    def test_supported_majors_prefers_24_and_keeps_22(self):
+        # node@24 is the keg-only LTS the formula depends on, so it comes
+        # first. 22 stays accepted for installs that have not upgraded (#208).
+        assert SUPPORTED_NODE_MAJORS[0] == 24
         assert 22 in SUPPORTED_NODE_MAJORS
 
     def test_supported_majors_excludes_25(self):
@@ -1228,7 +1229,7 @@ class TestNodeVersionPreflight:
         assert ok, f"should accept v22 with engines.node=22.5.1, got: {msg}"
 
     def test_check_engines_compat_rejects_node_25(self, tmp_path):
-        # node 25 must be rejected with a message mentioning node@22.
+        # node 25 must be rejected with a message mentioning node@24.
         pkg = tmp_path / "package.json"
         pkg.write_text('{"engines":{"node":"24.14.1"}}')
         fake = tmp_path / "node"
@@ -1236,7 +1237,7 @@ class TestNodeVersionPreflight:
         fake.chmod(0o755)
         ok, msg = _check_node_engines_compat(tmp_path, str(fake))
         assert not ok, "node 25 must be rejected"
-        assert "node@22" in msg, (
+        assert "node@24" in msg, (
             "rejection message must point users at the correct install "
             "command — the whole point of the error is actionability"
         )
@@ -1318,13 +1319,13 @@ class TestNodeVersionPreflight:
             with pytest.raises(RuntimeError, match="sharp-darwin-arm64@0.35.5"):
                 _rebuild_sharp(tmp_path)
 
-    def test_formula_template_pins_node_22(self):
-        """Static check: the generated Homebrew formula must pin node@22.
+    def test_formula_template_pins_node_24(self):
+        """Static check: the generated Homebrew formula must pin node@24.
         A regression to `depends_on "node"` re-ships the mainline-node bug.
         """
         template = (REPO_ROOT / "scripts" / "render-formula.sh").read_text()
-        assert 'depends_on "node@22"' in template, (
-            "Formula renderer must pin node@22; "
+        assert 'depends_on "node@24"' in template, (
+            "Formula renderer must pin node@24; "
             'depends_on "node" pulls mainline which breaks sharp.'
         )
         # And the bare version must be GONE, no lingering duplicate.
@@ -1442,17 +1443,56 @@ class TestNodeVersionPreflight:
             "<string>com.epheterson.immich-accelerator.service</string>" in build
         )
 
-    def test_find_node_prefers_node_22_keg(self):
-        """find_node must prefer /opt/homebrew/opt/node@22/bin/node
-        when it exists. Simulated by patching os.path.isfile.
+    def test_find_node_prefers_node_24_keg(self):
+        """With both LTS kegs installed (an install upgraded from node@22),
+        find_node must pick node@24. Simulated by patching os.path.isfile.
         """
-        with patch("immich_accelerator.__main__.os.path.isfile") as mock_isfile:
-            # Only node@22 keg exists.
-            def fake_isfile(p):
-                return p == "/opt/homebrew/opt/node@22/bin/node"
+        kegs = {"/opt/homebrew/opt/node@22/bin/node": 22, "/opt/homebrew/opt/node@24/bin/node": 24}
+        with (
+            patch("immich_accelerator.__main__.os.path.isfile", side_effect=kegs.__contains__),
+            patch("immich_accelerator.__main__._node_major_version", side_effect=kegs.get),
+        ):
+            assert find_node() == "/opt/homebrew/opt/node@24/bin/node"
 
-            mock_isfile.side_effect = fake_isfile
+    def test_find_node_still_accepts_node_22_keg(self):
+        """An install that only has node@22 keeps working until it upgrades."""
+        with (
+            patch(
+                "immich_accelerator.__main__.os.path.isfile",
+                side_effect=lambda p: p == "/opt/homebrew/opt/node@22/bin/node",
+            ),
+            patch("immich_accelerator.__main__._node_major_version", return_value=22),
+        ):
             assert find_node() == "/opt/homebrew/opt/node@22/bin/node"
+
+    def test_find_node_skips_a_node_24_keg_that_does_not_run(self):
+        """A node@24 keg orphaned by a Homebrew library upgrade exists but
+        fails at dyld load (--version gives nothing). find_node must fall
+        back to the working node@22 rather than hand the worker a dead
+        binary. Seen on the Mac mini: node@24 24.18.0 missing libsimdjson.33.
+        """
+        kegs = {"/opt/homebrew/opt/node@22/bin/node": 22, "/opt/homebrew/opt/node@24/bin/node": None}
+        with (
+            patch("immich_accelerator.__main__.os.path.isfile", side_effect=kegs.__contains__),
+            patch("immich_accelerator.__main__._node_major_version", side_effect=kegs.get),
+        ):
+            assert find_node() == "/opt/homebrew/opt/node@22/bin/node"
+
+    def test_find_node_says_reinstall_when_only_a_broken_node_24_exists(self):
+        """brew install is a no-op on an installed keg, so a node@24 that
+        does not run, with nothing else usable, must name the fix rather
+        than return the dead binary."""
+        with (
+            patch(
+                "immich_accelerator.__main__.os.path.isfile",
+                side_effect=lambda p: p == "/opt/homebrew/opt/node@24/bin/node",
+            ),
+            patch("immich_accelerator.__main__._node_major_version", return_value=None),
+            patch("immich_accelerator.__main__._brew_install") as mock_brew,
+        ):
+            with pytest.raises(RuntimeError, match="brew reinstall node@24"):
+                find_node()
+            mock_brew.assert_not_called()
 
     def test_rebuild_sharp_raises_when_sharp_missing(self, tmp_path):
         """_rebuild_sharp used to swallow failures and log a warning,
@@ -1477,7 +1517,7 @@ class TestNodeVersionPreflight:
 
     def test_find_node_rejects_default_node_if_version_unsupported(self):
         """If only /opt/homebrew/bin/node exists and it reports v25,
-        find_node must skip it and install node@22. Exercises the
+        find_node must skip it and install node@24. Exercises the
         version-filter, not just the path check.
         """
         with (
@@ -1487,27 +1527,28 @@ class TestNodeVersionPreflight:
         ):
 
             # Only /opt/homebrew/bin/node exists BEFORE brew install,
-            # plus the node@22 keg appears AFTER brew install succeeds.
+            # plus the node@24 keg appears AFTER brew install succeeds.
             state = {"after_install": False}
 
             def fake_isfile(p):
                 if p == "/opt/homebrew/bin/node":
                     return True
-                if p == "/opt/homebrew/opt/node@22/bin/node":
+                if p == "/opt/homebrew/opt/node@24/bin/node":
                     return state["after_install"]
                 return False
 
             def fake_brew_install(pkg):
-                assert pkg == "node@22", f"expected brew install node@22, got {pkg}"
+                assert pkg == "node@24", f"expected brew install node@24, got {pkg}"
                 state["after_install"] = True
                 return True
 
             mock_isfile.side_effect = fake_isfile
-            mock_ver.return_value = 25  # brew default node is too new
+            # brew's default node is too new; the freshly installed keg runs.
+            mock_ver.side_effect = lambda p: 24 if p == "/opt/homebrew/opt/node@24/bin/node" else 25
             mock_brew.side_effect = fake_brew_install
             result = find_node()
-            assert result == "/opt/homebrew/opt/node@22/bin/node"
-            mock_brew.assert_called_once_with("node@22")
+            assert result == "/opt/homebrew/opt/node@24/bin/node"
+            mock_brew.assert_called_once_with("node@24")
 
 
 @pytest.mark.slow
