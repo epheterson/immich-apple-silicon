@@ -522,6 +522,16 @@ class TestFastAPIApp:
             assert resp.status_code == 200
             assert "text/html" in resp.headers["content-type"]
 
+    def test_blocking_handlers_stay_off_the_event_loop(self, app):
+        """get_status and requeue_missing block on urlopen and ps. As async
+        handlers they ran on the event loop and froze the whole dashboard
+        until Immich answered; as plain def, FastAPI runs them on its pool."""
+        import inspect
+
+        endpoints = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+        for path in ("/api/status", "/api/requeue"):
+            assert not inspect.iscoroutinefunction(endpoints[path]), path
+
     def test_api_status_endpoint(self, client, sample_config):
         import immich_accelerator.dashboard as d
 

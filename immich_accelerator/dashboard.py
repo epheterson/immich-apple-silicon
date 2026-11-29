@@ -512,12 +512,16 @@ def create_app(config: dict):
     async def index():
         return _load_html()
 
+    # Plain def, not async: both handlers block on urlopen and ps for seconds,
+    # and FastAPI runs a def handler on its thread pool. As async they ran on
+    # the event loop and froze every other request, the page included, until
+    # Immich answered. (Found by mmmorks.)
     @app.get("/api/status")
-    async def api_status():
+    def api_status():
         return JSONResponse(get_status(_reload_config(config)))
 
     @app.post("/api/requeue")
-    async def api_requeue():
+    def api_requeue():
         """Queue whatever Immich has not done yet, every stage."""
         live = _reload_config(config)
         api_key = live.get("api_key", "")
