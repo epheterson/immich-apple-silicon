@@ -2478,3 +2478,37 @@ class TestImmichBusy:
 
     def test_idle_is_idle(self):
         assert self._busy({"ocr": {"jobCounts": {"active": 0, "waiting": 0, "delayed": 0}}}) is False
+
+
+class TestHousekeepingFailureStillSupervises:
+    """A housekeeping step that raises every cycle must not stop the worker
+    crash-check behind it. Before, the whole cycle ended at the exception, so
+    the watcher stayed alive (launchd saw nothing wrong) while a crashed
+    worker was never restarted."""
+
+    def test_crashed_worker_is_restarted_although_reconcile_raises(self):
+        with patch.object(m, "time") as fake_time:
+            fake_time.sleep = MagicMock()
+            fake_time.monotonic = MagicMock(return_value=1000.0)
+            mocks = {
+                "load_config": MagicMock(
+                    side_effect=[{"worker": True}] * 3 + [KeyboardInterrupt()]
+                ),
+                "reconcile_components": MagicMock(side_effect=ValueError("bad entry")),
+                "cap_service_logs": MagicMock(side_effect=OSError("disk")),
+                "read_pid": MagicMock(return_value=None),
+                "cmd_start": MagicMock(),
+                "_upgraded_on_disk": MagicMock(return_value=False),
+                "_worker_fd_total": MagicMock(return_value=None),
+                "is_mounted": MagicMock(return_value=True),
+                "media_io_healthy": MagicMock(return_value=(True, "")),
+                "mount_recipe_for": MagicMock(return_value=None),
+                "diagnose_worker_log": MagicMock(return_value=None),
+                "log": MagicMock(),
+            }
+            with patch.multiple(m, **mocks):
+                m._watch_worker({"worker": True})
+        # One start at launch (startup reads one config), then one restart in
+        # each of the two cycles that follow.
+        assert mocks["cmd_start"].call_count == 3
+        assert mocks["log"].exception.called

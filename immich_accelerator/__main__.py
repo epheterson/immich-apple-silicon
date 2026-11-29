@@ -7091,6 +7091,19 @@ def _upgraded_on_disk() -> bool:
     return True
 
 
+def _cycle_step(what: str, step, *args) -> None:
+    """Run one housekeeping step of a watch cycle, logging a failure.
+
+    A step that raised every cycle used to end the cycle before the worker
+    crash-check, so the watcher stayed alive while supervising nothing. The
+    rest of the cycle runs regardless.
+    """
+    try:
+        step(*args)
+    except Exception:
+        log.exception("Watch cycle: %s failed; carrying on with the cycle.", what)
+
+
 def _watch_without_worker(config: dict) -> str | None:
     """cmd_watch's worker-free counterpart: monitor and restart only the ML
     service (and dashboard), forever. No fd-leak watchdog (that leak is
@@ -7179,11 +7192,11 @@ def _watch_without_worker(config: dict) -> str | None:
                 return None
 
             # Keep service logs bounded, same as the worker path.
-            cap_service_logs()
+            _cycle_step("capping the service logs", cap_service_logs)
 
             # Match ML and the dashboard to config. Reloaded above each cycle,
             # so a toggle takes effect on a running install.
-            reconcile_components(config)
+            _cycle_step("matching services to config", reconcile_components, config)
         except KeyboardInterrupt:
             log.info("Watch stopped")
             return None
@@ -7621,13 +7634,13 @@ def _watch_worker(config: dict) -> str | None:
 
             # Keep service logs bounded — the worker can spew stack traces for
             # unsupported files; left unmanaged a log grew to 10GB.
-            cap_service_logs()
+            _cycle_step("capping the service logs", cap_service_logs)
 
             # Match ML and the dashboard to their config keys. config is
             # reloaded above each cycle, so editing config.json (the documented
             # way to turn one off) takes effect on a running install, and a
             # crashed one is restarted while it is enabled.
-            reconcile_components(config)
+            _cycle_step("matching services to config", reconcile_components, config)
 
             # The library can go away while we are running, and until now
             # nothing noticed. macOS drops network mounts on sleep or network
