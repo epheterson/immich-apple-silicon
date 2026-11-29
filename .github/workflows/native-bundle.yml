@@ -28,7 +28,7 @@ jobs:
       # the metallib comes from a pinned one, as in ci.yml.
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
       - name: metallib matching mlx-swift 0.31.6
         run: |

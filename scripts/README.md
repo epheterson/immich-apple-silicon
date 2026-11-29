@@ -19,7 +19,7 @@ These are the gate [CLAUDE.md](../CLAUDE.md) calls **non-negotiable** for any ch
 Runs a full fresh-install flow inside a disposable Tart VM against an isolated Immich stack — see [docs/testing/e2e-vm.md](../docs/testing/e2e-vm.md) for the full walkthrough. Typical order: `e2e-stack.sh up` (once) → `e2e-bootstrap-vm.sh` (once) → `e2e-host-portforward.sh start` + `e2e-run.sh` (repeatable) → `tart-cleanup.sh --all` (when done).
 
 - **`e2e-stack.sh`** (+ **`e2e-stack.yml`**) — lifecycle and API-key bootstrap for the isolated Immich stack (Postgres/Redis/API-only server on port-shifted loopback addresses) that the VM tests against. Never points at a developer's real Immich instance.
-- **`e2e-bootstrap-vm.sh`** — one-time: clones the macOS base image, installs Homebrew + python@3.11 + git, snapshots it as the reusable baseline every per-run clone starts from (~10 min saved per run).
+- **`e2e-bootstrap-vm.sh`** — one-time: clones the macOS base image, installs Homebrew + python@3.13 + git, snapshots it as the reusable baseline every per-run clone starts from (~10 min saved per run).
 - **`e2e-host-portforward.sh`** — ephemeral `socat` forwarders so the VM (which can't reach host-loopback services directly) can reach the isolated stack.
 - **`e2e-run.sh`** — clones the bootstrapped VM, runs `e2e-fresh-install.sh` inside it, tears the clone down on success *and* failure.
 - **`e2e-fresh-install.sh`** — the actual test script that runs inside the VM: real `node`/Sharp compatibility checks, starts ML in `STUB_MODE`, starts the real worker, exercises the dashboard and CLI subcommands against it.

@@ -74,7 +74,7 @@ ${NATIVE_RESOURCE}${SERVICE_RESOURCE}
   depends_on "node@24"
   depends_on "vips"
   depends_on "libpq"
-  depends_on "python@3.11"
+  depends_on "python@3.13"
   # GNU gzip for gzip --rsyncable. Apple's BSD gzip does
   # not support that flag, and Immich's database-backup
   # service pipes pg_dump stdout through it.
@@ -89,10 +89,10 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
     # third-party deps (fastapi, uvicorn - required by the
     # dashboard and already pinned in ml/requirements.txt).
     # Prevents ModuleNotFoundError on fresh installs where
-    # Homebrew's python3.11 has no extra packages. (Issue #17.)
+    # Homebrew's python3.13 has no extra packages. (Issue #17.)
     (bin/"immich-accelerator").write <<~SH
       #!/bin/bash
-      VENV_PY="#{libexec}/ml/venv/bin/python3.11"
+      VENV_PY="#{libexec}/ml/venv/bin/python3"
       if [ ! -x "\\\$VENV_PY" ]; then
         echo "immich-accelerator: ML venv missing or broken (expected: \\\$VENV_PY)." >&2
         echo "This usually means the post-install step failed during brew install/upgrade." >&2
@@ -118,7 +118,7 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
     post_install_steps do
       run "/bin/bash",
           args:           ["{{libexec}}/scripts/build-ml-venv.sh",
-                           "{{HOMEBREW_PREFIX}}/opt/python@3.11/bin/python3.11", "{{libexec}}"],
+                           "{{HOMEBREW_PREFIX}}/opt/python@3.13/bin/python3.13", "{{libexec}}"],
           print_stdout:   true,
           network_access: true,
           writable_paths: ["{{libexec}}/ml"]
@@ -126,7 +126,7 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
   else
     def post_install
       system "/bin/bash", libexec/"scripts/build-ml-venv.sh",
-             Formula["python@3.11"].opt_bin/"python3.11", libexec
+             Formula["python@3.13"].opt_bin/"python3.13", libexec
     end
   end
 
@@ -155,7 +155,7 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
     # brew audit / brew test time instead of in the wild.
     assert_match "immich-accelerator", shell_output("#{bin}/immich-accelerator --version")
     system "/bin/bash", libexec/"scripts/build-ml-venv.sh", "--verify",
-           Formula["python@3.11"].opt_bin/"python3.11", libexec
+           Formula["python@3.13"].opt_bin/"python3.13", libexec
   end
 end
 EOF

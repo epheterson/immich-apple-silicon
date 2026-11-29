@@ -2,7 +2,7 @@
 # scripts/e2e-bootstrap-vm.sh
 #
 # One-time setup: clone the macOS Sonoma base image into a reusable VM
-# with Homebrew + python@3.11 + git installed, then snapshot it as the
+# with Homebrew + python@3.13 + git installed, then snapshot it as the
 # baseline every per-PR test clones from. Saves ~10 minutes per run.
 #
 # Run on the Apple Silicon test host. Idempotent — skips work already done.
@@ -133,7 +133,7 @@ if ssh "${SSH_KEY_OPTS[@]}" "$VM_USER@$VM_IP" "test -f /Users/$VM_USER/.bootstra
     exit 0
 fi
 
-log "Installing Homebrew + python@3.11 + deps inside VM..."
+log "Installing Homebrew + python@3.13 + deps inside VM..."
 # Write the bootstrap commands to a file on the VM first, then run
 # the file. Heredoc-over-ssh is fragile: brew install reads/discards
 # stdin during its parallel bottle downloads, which can eat or echo
@@ -159,7 +159,7 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 # node@24 specifically: Immich pins engines.node=24.x and the brew-default
 # node tracks mainline. node@24 is keg-only so it must be linked
 # explicitly via PATH order.
-brew install --quiet python@3.11 git vips node@24 libpq
+brew install --quiet python@3.13 git vips node@24 libpq
 export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 # Dashboard + stub ML service deps pre-installed so per-run E2E
 # doesn't hit PyPI and doesn't need to build heavy ML wheels at
@@ -176,7 +176,7 @@ export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 # transient "nodename nor servname" errors are common. pip's own
 # retries don't help because they fire BELOW DNS resolution.
 for attempt in 1 2 3; do
-    if /opt/homebrew/opt/python@3.11/bin/python3.11 -m pip install \
+    if /opt/homebrew/opt/python@3.13/bin/python3.13 -m pip install \
         --break-system-packages --quiet \
         fastapi 'uvicorn[standard]' numpy Pillow python-multipart; then
         break
@@ -190,7 +190,7 @@ for attempt in 1 2 3; do
 done
 # Verify install before writing the marker — fail loud if anything
 # didn't land where it should.
-/opt/homebrew/bin/python3.11 -c "
+/opt/homebrew/bin/python3.13 -c "
 import fastapi, uvicorn, numpy, PIL
 print('bootstrap deps OK:',
       'fastapi', fastapi.__version__,

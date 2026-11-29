@@ -28,7 +28,7 @@ Apple Silicon host (your Mac)
 ├─ tart (Apple Virtualization.framework)
 │  └─ immich-test VM (macOS Sonoma)
 │     ├─ Homebrew
-│     ├─ python@3.11
+│     ├─ python@3.13
 │     └─ Our formula under test
 │
 └─ Host port forwarders (socat)
@@ -42,7 +42,7 @@ Apple Silicon host (your Mac)
 
 - `tart pull ghcr.io/cirruslabs/macos-sonoma-base:latest` (~30 GB)
 - `tart clone macos-sonoma-base immich-test-base`
-- Boot VM, install Homebrew, python@3.11, git, vips, node, libpq
+- Boot VM, install Homebrew, python@3.13, git, vips, node, libpq
 - Pre-install `fastapi` + `uvicorn[standard]` so per-run tests don't hit PyPI
 - `tart stop immich-test-base`
 - Peak disk: ~60 GB (base + clone)

@@ -5290,12 +5290,12 @@ def _find_python() -> str | None:
     """Find Python 3.11+, or offer to install it."""
     # Check versioned binaries first
     for p in [
-        "/opt/homebrew/bin/python3.11",
-        "/usr/local/bin/python3.11",
-        "/opt/homebrew/bin/python3.12",
-        "/usr/local/bin/python3.12",
         "/opt/homebrew/bin/python3.13",
         "/usr/local/bin/python3.13",
+        "/opt/homebrew/bin/python3.12",
+        "/usr/local/bin/python3.12",
+        "/opt/homebrew/bin/python3.11",
+        "/usr/local/bin/python3.11",
     ]:
         if os.path.isfile(p):
             return p
@@ -5311,8 +5311,8 @@ def _find_python() -> str | None:
             return "python3"
     except (subprocess.SubprocessError, OSError):
         pass
-    if _brew_install("python@3.11"):
-        for p in ["/opt/homebrew/bin/python3.11", "/usr/local/bin/python3.11"]:
+    if _brew_install("python@3.13"):
+        for p in ["/opt/homebrew/bin/python3.13", "/usr/local/bin/python3.13"]:
             if os.path.isfile(p):
                 return p
     return None
@@ -5960,7 +5960,7 @@ def _find_ml_dir() -> Path | None:
     python = _find_python()
     if not python:
         log.warning("  Python 3.11+ not found. ML service won't be available.")
-        log.warning("  Install with: brew install python@3.11")
+        log.warning("  Install with: brew install python@3.13")
         return None
 
     try:

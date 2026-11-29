@@ -2,8 +2,8 @@
 # Build the Python venv the CLI, dashboard and Python ML engine run in, then
 # check it has what they need. Run by the Homebrew formula after install:
 #
-#   build-ml-venv.sh <python3.11> <libexec>            build, then check
-#   build-ml-venv.sh --verify <python3.11> <libexec>   check only (brew test)
+#   build-ml-venv.sh <python3.13> <libexec>            build, then check
+#   build-ml-venv.sh --verify <python3.13> <libexec>   check only (brew test)
 #
 # A script rather than formula Ruby because Homebrew 7 replaced post_install
 # with declarative post_install_steps, which can run a command but not Ruby.
@@ -18,14 +18,14 @@ if [ "${1:-}" = "--verify" ]; then
     verify_only=true
     shift
 fi
-python=${1:?usage: build-ml-venv.sh [--verify] <python3.11> <libexec>}
-libexec=${2:?usage: build-ml-venv.sh [--verify] <python3.11> <libexec>}
+python=${1:?usage: build-ml-venv.sh [--verify] <python3.13> <libexec>}
+libexec=${2:?usage: build-ml-venv.sh [--verify] <python3.13> <libexec>}
 ml="$libexec/ml"
-venv_py="$ml/venv/bin/python3.11"
+venv_py="$ml/venv/bin/python3"
 
 if ! $verify_only; then
     "$python" -m venv "$ml/venv"
-    # The ML deps are a large download (torch, pulled in by mlx_clip, is a
+    # The ML deps are a large download (torch, for the open_clip fallback, is a
     # few hundred MB), so a flaky connection is the common install failure
     # (#17, #105). One retry lets a transient blip recover; a deterministic
     # failure still fails the second time.
