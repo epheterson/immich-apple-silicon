@@ -86,7 +86,7 @@ struct OnboardingView: View {
                     .frame(maxWidth: .infinity)
             }
             .controlSize(.large)
-            .buttonStyle(.borderedProminent)
+            .systemButtonStyle(prominent: true, before: .borderedProminent)
             recheckRow
         }
     }

@@ -62,7 +62,13 @@ enum Metrics {
     /// Vertical padding inside a tappable row. Below ~5 the rows read as a
     /// wall of text; above ~8 the panel gets tall enough to need scrolling.
     static let rowPadV: CGFloat = 6
-    static let rowRadius: CGFloat = 6
+    /// Tahoe rounds everything more and nests corners concentrically, so a
+    /// 6pt row inside its 16pt-cornered glass panel reads as a leftover from
+    /// the previous design. 10 matches the system's own menu highlight there.
+    static let rowRadius: CGFloat = {
+        if #available(macOS 26, *) { return 10 }
+        return 6
+    }()
 
     /// Status dot. Small enough to read as punctuation next to text rather
     /// than as a control competing with it.
@@ -158,5 +164,34 @@ struct RowIcon: View {
             .font(.body)
             .foregroundStyle(active ? Color.accentColor : Color.secondary)
             .frame(width: Metrics.iconColumn, alignment: .center)
+    }
+}
+
+/// Buttons in the system's current style: Liquid Glass on macOS 26 and later,
+/// and before that exactly the style each call site already used, so an
+/// older Mac sees no change at all. One modifier, so no call site carries its
+/// own availability check.
+struct SystemButtonStyle<Legacy: PrimitiveButtonStyle>: ViewModifier {
+    var prominent: Bool
+    var legacy: Legacy
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            if prominent {
+                content.buttonStyle(.glassProminent)
+            } else {
+                content.buttonStyle(.glass)
+            }
+        } else {
+            content.buttonStyle(legacy)
+        }
+    }
+}
+
+extension View {
+    func systemButtonStyle<Legacy: PrimitiveButtonStyle>(
+        prominent: Bool = false, before legacy: Legacy
+    ) -> some View {
+        modifier(SystemButtonStyle(prominent: prominent, legacy: legacy))
     }
 }
