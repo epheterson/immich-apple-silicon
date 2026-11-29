@@ -5,6 +5,7 @@ Everything here supports building, testing, and releasing the accelerator — no
 ## Release
 
 - **`render-formula.sh`** — single source of truth for the Homebrew formula. Used by both the release workflow and the CI formula-check job, so the formula is validated on every PR instead of first being exercised when a user installs it.
+- **`macos26-developer-dir.sh`**: prints the newest Xcode 26's Developer directory, which the menu-bar app builds with (in CI and at release) for the macOS 26 look. Fails with an error when the runner has none, so the best-effort release step cannot drop the app silently.
 
 ## Real-model ML preflight gates
 
