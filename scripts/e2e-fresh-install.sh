@@ -60,8 +60,8 @@ export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 NODE_VER=$(node --version 2>/dev/null || echo "missing")
 printf '[e2e] node version on PATH: %s\n' "$NODE_VER"
 case "$NODE_VER" in
-    v22.*) : ;;
-    *) echo "expected node v22.x, got $NODE_VER"; exit 2 ;;
+    v24.*) : ;;
+    *) echo "expected node v24.x, got $NODE_VER"; exit 2 ;;
 esac
 
 # DATA must match immich-accelerator's default (~/.immich-accelerator)
