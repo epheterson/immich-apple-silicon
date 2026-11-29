@@ -7,7 +7,7 @@
 [![Homebrew](https://img.shields.io/badge/install-Homebrew-orange.svg)](https://github.com/epheterson/homebrew-immich-accelerator)
 [![Immich](https://img.shields.io/badge/Immich-2.7%2B-5b21b6.svg)](https://immich.app/)
 
-> **Beta.** In daily use on a Mac Mini M4 (24GB) against an Immich 3.0.x library. Stable, but back up your Immich database before your first run.
+> **Beta.** In daily use on a Mac Mini M4 (24GB) against an Immich 3.4.x library. Stable, but back up your Immich database before your first run.
 
 Run Immich's compute natively on Apple Silicon. Thumbnails use the fast M-series CPU, video transcoding uses VideoToolbox hardware encoding, and ML runs on Metal GPU, Neural Engine, and CoreML.
 
@@ -35,7 +35,7 @@ Docker (lightweight)                Native macOS (compute)
                                     +-------------------------------+
 ```
 
-The microservices worker is extracted directly from your running Immich Docker image, so it tracks whatever version you run (verified with Immich 2.7.x and 3.0.x). Always the exact same version, no source builds. The only modification is installing the macOS-native Sharp binary for image processing. ffmpeg is intercepted by a lightweight wrapper that remaps software encoders to VideoToolbox hardware encoders and requests VideoToolbox decode for every input.
+The microservices worker is extracted directly from your running Immich Docker image, so it tracks whatever version you run (verified with Immich 2.7.x through 3.4.x). Always the exact same version, no source builds. The only modification is installing the macOS-native Sharp binary for image processing. ffmpeg is intercepted by a lightweight wrapper that remaps software encoders to VideoToolbox hardware encoders and requests VideoToolbox decode for every input.
 
 ### Split: worker + ML on a remote host
 
