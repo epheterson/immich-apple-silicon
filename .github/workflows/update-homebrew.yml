@@ -29,14 +29,14 @@ jobs:
       menubar_notarized: ${{ steps.menubar.outputs.notarized }}
       service_sha256: ${{ steps.service.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag }}
       - name: onnxruntime
         run: brew install onnxruntime
       # mlx 0.31.1 has no wheel for the runner's default Python any more, so
       # the metallib comes from a pinned one, as in ci.yml.
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: metallib matching mlx-swift
@@ -64,7 +64,7 @@ jobs:
       # leave the formula on the previous version with the new release half-built.
       - name: SBOM for the native bundle (Swift packages as resolved)
         continue-on-error: true
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: native-ml
           format: spdx-json
@@ -73,7 +73,7 @@ jobs:
           upload-release-assets: false
       - name: Attest the native bundle (build provenance)
         continue-on-error: true
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: native-ml/immich-ml-native-*.tar.gz
       - name: Attach the SBOM and attest it
@@ -87,7 +87,7 @@ jobs:
           gh release upload "$TAG" "immich-ml-native-${TAG#v}-sbom.spdx.json" --clobber
       - name: Attest the SBOM against the bundle
         continue-on-error: true
-        uses: actions/attest-sbom@4651f806c01d8637787e274ac3bdf724ef169f34 # v3.0.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: native-ml/immich-ml-native-*.tar.gz
           sbom-path: immich-ml-native-sbom.spdx.json
@@ -246,7 +246,7 @@ jobs:
       - name: Attest the menu-bar app (build provenance)
         continue-on-error: true
         if: steps.menubar.outputs.sha256 != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: menubar/immich-accelerator-menubar-*.zip
 
@@ -324,13 +324,13 @@ jobs:
           echo "sha256=$ML_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Checkout accelerator (for the formula renderer)
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag }}
           path: acc
 
       - name: Checkout tap repo
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/homebrew-immich-accelerator
           token: ${{ secrets.TAP_TOKEN }}

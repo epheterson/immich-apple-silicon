@@ -19,14 +19,14 @@ jobs:
     # 0.31.6 (Package.resolved). Older Swift silently falls back to 0.29.x.
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: onnxruntime
         run: brew install onnxruntime
 
       # mlx 0.31.1 has no wheel for the runner's default Python any more, so
       # the metallib comes from a pinned one, as in ci.yml.
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
@@ -52,7 +52,7 @@ jobs:
           cd native-ml && bash scripts/release_bundle.sh "$VERSION"
 
       - name: upload artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bundle
           path: native-ml/immich-ml-native-*.tar.gz
