@@ -177,6 +177,11 @@ jobs:
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
         run: |
           VERSION="${TAG#v}"
+          # The macOS 26 SDK, for this app only: it is what gives the menu-bar
+          # app the Tahoe look (Liquid Glass) and the glass button styles it
+          # uses. The native ML bundle and the launcher above stay on the
+          # runner's default Xcode, the toolchain their gates validated.
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           cd menubar
           # Developer-ID sign when the cert keychain is present; else ad-hoc.
           if [ -n "${KEYCHAIN_PATH:-}" ]; then
