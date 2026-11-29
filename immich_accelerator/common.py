@@ -277,12 +277,14 @@ def set_auto_requeue(data_dir: Path, enabled: bool) -> None:
 #   0.0.0.0    every interface (the default: unchanged behaviour)
 #   127.0.0.1  this Mac only
 #
-# Anything else is refused rather than passed through. Every check that decides
-# "is the service up" or "is the port free" probes 127.0.0.1 and ::1; a listener
-# bound to one specific LAN address would answer none of them, and the
-# supervisor would report a healthy service as down and start a second copy
-# beside it. Refusing is the honest outcome for a key this code cannot support
-# safely.
+# "localhost" and "::1" are read as 127.0.0.1. Anything else is refused rather
+# than passed through. Every check that decides "is the service up" or "is the
+# port free" probes 127.0.0.1 and ::1; a listener bound to one specific LAN
+# address would answer none of them, and the supervisor would report a healthy
+# service as down and start a second copy beside it.
+#
+# A refused value falls back to this Mac only, never to every interface: whoever
+# set the key was narrowing the listener, so a typo must not widen it.
 BIND_ANY = "0.0.0.0"
 BIND_LOOPBACK = "127.0.0.1"
 BIND_CHOICES = (BIND_ANY, BIND_LOOPBACK)
@@ -290,27 +292,37 @@ BIND_CHOICES = (BIND_ANY, BIND_LOOPBACK)
 # Hosts that mean "this machine" in a URL somebody pasted into config.json.
 _LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 
+# (key, value) pairs already warned about. Both hosts are re-read on every
+# 30-second watch cycle, and one warning says everything there is to say.
+_bind_warned: set[tuple[str, str]] = set()
+
 
 def bind_host(config: dict, key: str, default: str = BIND_ANY) -> str:
     """The bind address named by ``config[key]``, or *default*.
 
-    Returns only BIND_CHOICES values. A value this cannot honour is reported
-    once, at configuration time, rather than at bind time where the failure
-    is a stack trace in a log nobody is reading.
+    Returns only BIND_CHOICES values. Absent or blank means *default*; a value
+    this cannot honour means loopback, with one warning per process.
     """
     raw = config.get(key)
-    if raw is None:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
         return default
-    if isinstance(raw, str) and raw.strip() in BIND_CHOICES:
-        return raw.strip()
-    log.warning(
-        'Ignoring %s=%r: use "%s" (every interface) or "%s" (this Mac only).',
-        key,
-        raw,
-        BIND_ANY,
-        BIND_LOOPBACK,
-    )
-    return default
+    if isinstance(raw, str):
+        value = raw.strip()
+        if value in BIND_CHOICES:
+            return value
+        if value.lower() in _LOOPBACK_NAMES:
+            return BIND_LOOPBACK
+    if (key, repr(raw)) not in _bind_warned:
+        _bind_warned.add((key, repr(raw)))
+        log.warning(
+            'Ignoring %s=%r and listening on this Mac only: use "%s" (every '
+            'interface) or "%s" (this Mac only).',
+            key,
+            raw,
+            BIND_ANY,
+            BIND_LOOPBACK,
+        )
+    return BIND_LOOPBACK
 
 
 def is_loopback_url(url: str) -> bool:

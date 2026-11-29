@@ -40,14 +40,27 @@ class TestBindHost:
     def test_surrounding_space_is_trimmed(self):
         assert bind_host({"ml_host": " 127.0.0.1\n"}, "ml_host") == BIND_LOOPBACK
 
-    @pytest.mark.parametrize(
-        "value", ["192.168.1.5", "localhost", "::1", "", 5, True, ["127.0.0.1"]]
-    )
-    def test_anything_else_falls_back_instead_of_reaching_the_socket(self, value):
-        # Every liveness check in __main__ probes 127.0.0.1 and ::1. A listener
-        # bound to one LAN address answers neither, so the watcher would call a
-        # healthy service down and start a second copy beside it.
-        assert bind_host({"ml_host": value}, "ml_host") == BIND_ANY
+    @pytest.mark.parametrize("value", ["localhost", "LOCALHOST", "::1", "[::1]"])
+    def test_loopback_names_mean_this_mac(self, value):
+        assert bind_host({"dashboard_host": value}, "dashboard_host") == BIND_LOOPBACK
+
+    def test_blank_means_unset(self):
+        assert bind_host({"ml_host": "  "}, "ml_host") == BIND_ANY
+
+    @pytest.mark.parametrize("value", ["192.168.1.5", "0.0.0", 5, True, ["127.0.0.1"]])
+    def test_anything_else_fails_closed(self, value):
+        # Whoever set the key was narrowing the listener, so an unsupported
+        # value must not widen it to every interface. A LAN address is refused
+        # too: every liveness check in __main__ probes 127.0.0.1 and ::1, so a
+        # listener on one LAN address would look dead and be started twice.
+        assert bind_host({"ml_host": value}, "ml_host") == BIND_LOOPBACK
+
+    def test_a_refused_value_is_reported_once(self, caplog):
+        config = {"dashboard_host": "10.9.8.7"}
+        with caplog.at_level("WARNING"):
+            for _ in range(3):
+                bind_host(config, "dashboard_host")
+        assert sum("10.9.8.7" in r.getMessage() for r in caplog.records) == 1
 
 
 class TestInsecureImmichUrl:
