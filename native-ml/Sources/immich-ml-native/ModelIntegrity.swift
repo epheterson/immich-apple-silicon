@@ -38,13 +38,31 @@ enum ModelIntegrity {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var manifests: [String: [String: Expectation]] = [:]
-    nonisolated(unsafe) private static var unavailable: Set<String> = []
+    nonisolated(unsafe) private static var unavailableUntil: [String: Date] = [:]
     nonisolated(unsafe) private static var announced: Set<String> = []
+
+    /// How long an unreachable listing is left alone before it is asked again.
+    /// Long enough that a burst of downloads does not hammer the API, short
+    /// enough that one 429 does not switch checking off for days of uptime.
+    private static let retryAfter: TimeInterval = 600
 
     /// nil when the file matches, or when there is nothing to compare it to.
     /// Otherwise a sentence explaining what is wrong with it.
     static func mismatch(fileAt url: URL, path: String, repo: String) -> String? {
-        guard let table = manifest(repo: repo), let expected = table[path] else { return nil }
+        guard let why = check(fileAt: url, path: path, table: manifest(repo: repo)) else {
+            return nil
+        }
+        // The cached listing can predate an upstream update to this file, and
+        // a good download checked against a stale digest would be deleted on
+        // every retry until the service restarts. Ask once more before
+        // condemning it; if the listing cannot be read now, keep the verdict.
+        guard let fresh = manifest(repo: repo, refresh: true) else { return why }
+        return check(fileAt: url, path: path, table: fresh)
+    }
+
+    private static func check(fileAt url: URL, path: String,
+                              table: [String: Expectation]?) -> String? {
+        guard let table, let expected = table[path] else { return nil }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size == 0 {
             return "\(path) is empty"
@@ -75,16 +93,20 @@ enum ModelIntegrity {
     // MARK: - Manifest
 
     /// path -> expectation for one repository, or nil when the API could not be
-    /// asked. Cached for the life of the process; a model is fetched once.
-    private static func manifest(repo: String) -> [String: Expectation]? {
+    /// asked. Cached for the life of the process, since a model is fetched
+    /// once; *refresh* asks again regardless. A failed listing is retried after
+    /// `retryAfter` rather than remembered for good.
+    private static func manifest(repo: String, refresh: Bool = false) -> [String: Expectation]? {
         lock.lock()
-        if let known = manifests[repo] {
-            lock.unlock()
-            return known
-        }
-        if unavailable.contains(repo) {
-            lock.unlock()
-            return nil
+        if !refresh {
+            if let known = manifests[repo] {
+                lock.unlock()
+                return known
+            }
+            if let until = unavailableUntil[repo], until > Date() {
+                lock.unlock()
+                return nil
+            }
         }
         lock.unlock()
 
@@ -93,22 +115,48 @@ enum ModelIntegrity {
         lock.lock()
         if let fetched {
             manifests[repo] = fetched
+            unavailableUntil[repo] = nil
             if announced.insert(repo).inserted {
                 print("[native-ml] \(repo): \(fetched.count) files carry a published digest")
             }
-        } else if announced.insert(repo).inserted {
-            print("[native-ml] \(repo): could not read Hugging Face's file listing; "
-                + "downloads are checked for length only")
+        } else {
+            unavailableUntil[repo] = Date().addingTimeInterval(retryAfter)
+            if announced.insert(repo).inserted {
+                print("[native-ml] \(repo): could not read Hugging Face's file listing; "
+                    + "downloads are checked for length only until it answers")
+            }
         }
-        if fetched == nil { unavailable.insert(repo) }
         lock.unlock()
         return fetched
     }
 
+    /// Every page of the recursive tree listing. The API pages at about a
+    /// thousand entries and names the next page in a `Link: <...>; rel="next"`
+    /// header; a repository past the first page would otherwise have its later
+    /// files silently unchecked. Any page failing fails the whole listing, so a
+    /// partial table is never mistaken for the full one.
     private static func fetchManifest(repo: String) -> [String: Expectation]? {
-        guard let url = URL(
-            string: "https://huggingface.co/api/models/\(repo)/tree/main?recursive=true")
-        else { return nil }
+        var next = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main?recursive=true")
+        var out: [String: Expectation] = [:]
+        var pages = 0
+        while let url = next {
+            pages += 1
+            guard pages <= 50, let (rows, link) = fetchPage(url) else { return nil }
+            for row in rows {
+                guard let path = row["path"] as? String else { continue }
+                if let lfs = row["lfs"] as? [String: Any], let oid = lfs["oid"] as? String {
+                    out[path] = .sha256(oid.lowercased())
+                } else if let oid = row["oid"] as? String,
+                          let size = (row["size"] as? NSNumber)?.intValue {
+                    out[path] = .gitBlobSha1(oid.lowercased(), size: size)
+                }
+            }
+            next = link.flatMap(nextPage)
+        }
+        return out.isEmpty ? nil : out
+    }
+
+    private static func fetchPage(_ url: URL) -> ([[String: Any]], String?)? {
         var req = URLRequest(url: url)
         req.timeoutInterval = 30
         // Same additive token SigLIPNative uses: raises the rate limit, and is
@@ -118,27 +166,34 @@ enum ModelIntegrity {
         }
         let sem = DispatchSemaphore(value: 0)
         var payload: Data?
-        URLSession(configuration: .ephemeral).dataTask(with: req) { data, _, _ in
+        var response: HTTPURLResponse?
+        URLSession(configuration: .ephemeral).dataTask(with: req) { data, resp, _ in
             payload = data
+            response = resp as? HTTPURLResponse
             sem.signal()
         }.resume()
         sem.wait()
 
-        guard let data = payload,
+        guard let response, response.statusCode == 200, let data = payload,
               let rows = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
         else { return nil }
+        return (rows, response.value(forHTTPHeaderField: "Link"))
+    }
 
-        var out: [String: Expectation] = [:]
-        for row in rows {
-            guard let path = row["path"] as? String else { continue }
-            if let lfs = row["lfs"] as? [String: Any], let oid = lfs["oid"] as? String {
-                out[path] = .sha256(oid.lowercased())
-            } else if let oid = row["oid"] as? String,
-                      let size = (row["size"] as? NSNumber)?.intValue {
-                out[path] = .gitBlobSha1(oid.lowercased(), size: size)
+    /// The `rel="next"` target of a Link header, or nil on the last page.
+    static func nextPage(_ link: String) -> URL? {
+        for part in link.split(separator: ",") {
+            let fields = part.split(separator: ";").map {
+                $0.trimmingCharacters(in: .whitespaces)
             }
+            guard fields.count >= 2, fields.dropFirst().contains(where: {
+                $0.replacingOccurrences(of: " ", with: "") == "rel=\"next\""
+            }) else { continue }
+            let target = fields[0]
+            guard target.hasPrefix("<"), target.hasSuffix(">") else { continue }
+            return URL(string: String(target.dropFirst().dropLast()))
         }
-        return out.isEmpty ? nil : out
+        return nil
     }
 
     // MARK: - Hashing
