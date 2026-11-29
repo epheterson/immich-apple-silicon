@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 
 from .common import (
@@ -41,6 +42,12 @@ CONFIG_FILE = Path.home() / ".immich-accelerator" / "config.json"
 # Cache to avoid hammering the DB on every request
 _cache: dict = {}
 _cache_ts: float = 0
+# The status endpoint runs on FastAPI's thread pool, so several polling tabs can
+# miss the cache at once. The lock lets one of them do the seconds of psql and
+# Immich calls while the rest wait for its answer, and the generation lets a
+# settings change discard a refresh that started before it.
+_status_lock = threading.Lock()
+_cache_gen = 0
 _CACHE_TTL = 3  # seconds
 
 _static_hw: dict | None = None
@@ -201,10 +208,28 @@ def get_status(config: dict) -> dict:
     """Get full accelerator status. Cached for _CACHE_TTL seconds."""
     global _cache, _cache_ts
 
-    now = time.monotonic()
-    if now - _cache_ts < _CACHE_TTL and _cache:
+    if time.monotonic() - _cache_ts < _CACHE_TTL and _cache:
         return _cache
+    with _status_lock:
+        now = time.monotonic()
+        if now - _cache_ts < _CACHE_TTL and _cache:
+            return _cache  # another request filled it while this one waited
+        gen = _cache_gen
+        status = _compute_status(config)
+        if gen == _cache_gen:
+            _cache = status
+            _cache_ts = now
+        return status
 
+
+def invalidate_status() -> None:
+    """Make the next status request recompute, discarding one in flight."""
+    global _cache_gen, _cache_ts
+    _cache_gen += 1
+    _cache_ts = 0
+
+
+def _compute_status(config: dict) -> dict:
     # Service health
     import urllib.request as _urlreq
 
@@ -470,9 +495,6 @@ def get_status(config: dict) -> dict:
         "attention": attention(CONFIG_FILE.parent),
         "auto_requeue": auto_requeue_enabled(CONFIG_FILE.parent),
     }
-
-    _cache = status
-    _cache_ts = now
     return status
 
 
@@ -544,8 +566,7 @@ def create_app(config: dict):
         except OSError as e:
             log.warning("could not save auto_requeue: %s", e)
             return JSONResponse({"error": "could not save the setting"}, status_code=500)
-        global _cache_ts
-        _cache_ts = 0  # the next status shows the new value
+        invalidate_status()  # the next status shows the new value
         return JSONResponse({"auto_requeue": enabled})
 
     # Annotated here, not in the signature: this module uses postponed

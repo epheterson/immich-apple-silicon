@@ -894,3 +894,53 @@ def test_work_on_its_way_from_an_earlier_stage_is_not_called_forgotten():
     assert "upstream.some(u => qa[u])" in html
     src = Path(d.__file__).read_text()
     assert '"metadataExtraction": "metadata"' in src
+
+
+class TestStatusCacheUnderThreads:
+    """api_status runs on FastAPI's thread pool, so status refreshes can
+    overlap. One refresh at a time, and a settings change wins over a refresh
+    that started before it."""
+
+    def setup_method(self):
+        import immich_accelerator.dashboard as d
+
+        d._cache, d._cache_ts = {}, 0
+
+    def test_concurrent_misses_compute_once(self):
+        import threading
+
+        import immich_accelerator.dashboard as d
+
+        calls = []
+        gate = threading.Event()
+
+        def slow(_config):
+            calls.append(1)
+            gate.wait(2)
+            return {"n": len(calls)}
+
+        with patch.object(d, "_compute_status", side_effect=slow):
+            results = []
+            threads = [
+                threading.Thread(target=lambda: results.append(d.get_status({})))
+                for _ in range(5)
+            ]
+            for t in threads:
+                t.start()
+            time.sleep(0.2)
+            gate.set()
+            for t in threads:
+                t.join(5)
+        assert len(calls) == 1
+        assert results == [{"n": 1}] * 5
+
+    def test_invalidation_during_a_refresh_discards_it(self):
+        import immich_accelerator.dashboard as d
+
+        def refresh_then_toggle(_config):
+            d.invalidate_status()  # the switch is flipped mid-refresh
+            return {"auto_requeue": False}
+
+        with patch.object(d, "_compute_status", side_effect=refresh_then_toggle):
+            d.get_status({})
+        assert d._cache_ts == 0  # the stale snapshot was not cached
