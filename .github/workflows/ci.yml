@@ -119,10 +119,11 @@ jobs:
       # is best-effort, so a compile error would ship a release with no app
       # update and no failure. Same Xcode as the release build.
       - name: Build the menu-bar app
-        working-directory: menubar
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-        run: swift build -c release
+        run: |
+          DEVELOPER_DIR="$(bash scripts/macos26-developer-dir.sh)"
+          export DEVELOPER_DIR
+          echo "Building with $DEVELOPER_DIR"
+          cd menubar && swift build -c release
 
   fresh-install-macos:
     # Runs on a clean macOS Apple Silicon runner — no global pip

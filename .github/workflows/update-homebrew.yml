@@ -177,11 +177,10 @@ jobs:
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
         run: |
           VERSION="${TAG#v}"
-          # The macOS 26 SDK, for this app only: it is what gives the menu-bar
-          # app the Tahoe look (Liquid Glass) and the glass button styles it
-          # uses. The native ML bundle and the launcher above stay on the
-          # runner's default Xcode, the toolchain their gates validated.
-          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          # The macOS 26 SDK, for this app only (see the script for why).
+          DEVELOPER_DIR="$(bash scripts/macos26-developer-dir.sh)"
+          export DEVELOPER_DIR
+          echo "Menu-bar app built with $DEVELOPER_DIR"
           cd menubar
           # Developer-ID sign when the cert keychain is present; else ad-hoc.
           if [ -n "${KEYCHAIN_PATH:-}" ]; then
@@ -424,3 +423,12 @@ jobs:
           git add Casks/immich-accelerator-menubar.rb 2>/dev/null || true
           git commit -m "Update formula (+ menubar cask) to v${TAG#v}"
           git push
+
+      # The menu-bar build is best-effort so it cannot hold back the formula,
+      # which has shipped by now. Turn its failure red here, so a release
+      # without the app (or its Sparkle appcast) is never a quiet success.
+      - name: Fail when the menu-bar app did not ship
+        if: needs.build-native.outputs.menubar_sha256 == ''
+        run: |
+          echo "::error::The menu-bar app failed to build; the formula shipped, the cask and appcast did not. See the build-native job."
+          exit 1
