@@ -95,7 +95,7 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
       VENV_PY="#{libexec}/ml/venv/bin/python3.11"
       if [ ! -x "\\\$VENV_PY" ]; then
         echo "immich-accelerator: ML venv missing or broken (expected: \\\$VENV_PY)." >&2
-        echo "This usually means post_install failed during brew install/upgrade." >&2
+        echo "This usually means the post-install step failed during brew install/upgrade." >&2
         echo "Fix with: brew reinstall immich-accelerator" >&2
         exit 1
       fi
@@ -110,45 +110,24 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
     SH
   end
 
-  def post_install
-    # ML venv in post_install avoids Homebrew dylib fixup on
-    # Rust-compiled Python extensions (pydantic_core, tokenizers).
-    # The CLI wrapper also runs through this venv - its existence
-    # is load-bearing for every subcommand, not just ML.
-    ml_dir = libexec/"ml"
-    venv_py = ml_dir/"venv/bin/python3.11"
-    system Formula["python@3.11"].opt_bin/"python3.11", "-m", "venv", ml_dir/"venv"
-    # The ML deps are a large download (torch, pulled in by mlx_clip, is a
-    # few hundred MB), so a flaky connection is the common install failure
-    # (issues #17, #105). Retry once so a transient blip self-recovers; a
-    # deterministic failure still raises on the second try.
-    tries = 0
-    begin
-      tries += 1
-      system venv_py, "-m", "pip", "install", "-r", ml_dir/"requirements.txt"
-    rescue
-      retry if tries < 2
-      raise
+  # The ML venv is built after install by scripts/build-ml-venv.sh, which
+  # also fails the install loudly if the venv is missing anything (#17,
+  # #105). Homebrew 7 deprecated post_install for post_install_steps; a
+  # Homebrew old enough not to have it still gets post_install.
+  if respond_to?(:post_install_steps)
+    post_install_steps do
+      run "/bin/bash",
+          args:           ["{{libexec}}/scripts/build-ml-venv.sh",
+                           "{{HOMEBREW_PREFIX}}/opt/python@3.11/bin/python3.11", "{{libexec}}"],
+          print_stdout:   true,
+          network_access: true,
+          writable_paths: ["{{libexec}}/ml"]
     end
-    # Fail the install LOUDLY if the venv still lacks what the CLI, dashboard
-    # and ML service need, instead of shipping a venv that exists but is
-    # missing deps and only errors at runtime with ModuleNotFoundError
-    # (issues #17, #105). system aborts on non-zero, so a broken install is
-    # visible and "brew reinstall immich-accelerator" fixes it.
-    verify_ml_venv venv_py
-  end
-
-  # Single source of truth for "the venv has what the CLI, dashboard and ML
-  # service need." Called at install time (to fail a broken install loudly)
-  # and from brew test. Imports the load-bearing packages and builds the
-  # dashboard app, so a partial pip install (missing fastapi/uvicorn, or a
-  # broken compiled mlx.core / torch via mlx_clip) is caught rather than
-  # crashing at runtime (#17, #105). NOTE: no backticks in this heredoc,
-  # they are command substitution and corrupt the generated formula. Uses
-  # import mlx.core, not bare import mlx (an empty namespace that imports
-  # even when the compiled extension is missing).
-  def verify_ml_venv(venv_py)
-    system venv_py, "-c", "import sys; sys.path.insert(0, '#{libexec}'); import fastapi, uvicorn; import mlx.core, mlx.nn; import mlx_clip; from immich_accelerator.dashboard import create_app; create_app({'version':'test','immich_url':'http://x','api_key':''})"
+  else
+    def post_install
+      system "/bin/bash", libexec/"scripts/build-ml-venv.sh",
+             Formula["python@3.11"].opt_bin/"python3.11", libexec
+    end
   end
 
   def caveats
@@ -175,7 +154,8 @@ ${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the 
     # so we catch ModuleNotFoundError on fastapi/uvicorn at
     # brew audit / brew test time instead of in the wild.
     assert_match "immich-accelerator", shell_output("#{bin}/immich-accelerator --version")
-    verify_ml_venv "#{libexec}/ml/venv/bin/python3.11"
+    system "/bin/bash", libexec/"scripts/build-ml-venv.sh", "--verify",
+           Formula["python@3.11"].opt_bin/"python3.11", libexec
   end
 end
 EOF
