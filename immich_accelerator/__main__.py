@@ -5958,9 +5958,12 @@ def reconcile_components(config: dict) -> None:
     watch loops. Everything else is a simple "should it be up" question and
     belongs in one enforcement point, so that editing config.json (the
     documented way to turn a component off) takes effect on a running install
-    rather than only at the next start."""
-    reconcile_dashboard()
-    reconcile_ml(config)
+    rather than only at the next start.
+
+    Each runs on its own, so a dashboard that fails to reconcile does not
+    stop ML from being restarted (or the other way round)."""
+    _cycle_step("reconciling the dashboard", reconcile_dashboard)
+    _cycle_step("reconciling ML", reconcile_ml, config)
 
 
 def _find_ml_dir() -> Path | None:

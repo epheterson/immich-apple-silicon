@@ -2512,3 +2512,9 @@ class TestHousekeepingFailureStillSupervises:
         # each of the two cycles that follow.
         assert mocks["cmd_start"].call_count == 3
         assert mocks["log"].exception.called
+
+    def test_ml_is_reconciled_although_the_dashboard_raises(self):
+        with patch.object(m, "reconcile_dashboard", side_effect=OSError("port")), \
+                patch.object(m, "reconcile_ml") as ml, patch.object(m, "log"):
+            m.reconcile_components({"ml": True})
+        ml.assert_called_once()

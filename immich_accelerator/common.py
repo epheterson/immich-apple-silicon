@@ -333,7 +333,16 @@ def is_loopback_url(url: str) -> bool:
         host = urlsplit(url).hostname
     except ValueError:
         return False
-    return bool(host) and host.lower() in _LOOPBACK_NAMES
+    if not host:
+        return False
+    if host.lower() in _LOOPBACK_NAMES:
+        return True
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(host).is_loopback  # all of 127.0.0.0/8
+    except ValueError:
+        return False
 
 
 def insecure_immich_url(config: dict) -> str | None:
@@ -348,7 +357,7 @@ def insecure_immich_url(config: dict) -> str | None:
     that points at this machine (where there is no wire to speak of).
     """
     url = config.get("immich_url")
-    if not isinstance(url, str) or not url.strip():
+    if not isinstance(url, str) or not url.strip() or not config.get("api_key"):
         return None
     url = url.strip()
     if not url.lower().startswith("http://"):

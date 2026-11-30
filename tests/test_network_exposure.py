@@ -65,7 +65,13 @@ class TestBindHost:
 
 class TestInsecureImmichUrl:
     def test_plain_http_to_another_machine_is_reported(self):
-        assert insecure_immich_url({"immich_url": "http://nas:2283"}) == "http://nas:2283"
+        config = {"immich_url": "http://nas:2283", "api_key": "k"}
+        assert insecure_immich_url(config) == "http://nas:2283"
+
+    def test_no_key_means_nothing_in_clear_text(self):
+        # The watcher already says the key is missing; claiming the key goes
+        # over the wire as well would be false.
+        assert insecure_immich_url({"immich_url": "http://nas:2283"}) is None
 
     @pytest.mark.parametrize(
         "url",
@@ -73,12 +79,13 @@ class TestInsecureImmichUrl:
             "http://localhost:2283",
             "http://127.0.0.1:2283",
             "http://[::1]:2283",
+            "http://127.0.0.2:2283",
             "https://nas:2283",
             "https://photos.example.com",
         ],
     )
     def test_nothing_to_say(self, url):
-        assert insecure_immich_url({"immich_url": url}) is None
+        assert insecure_immich_url({"immich_url": url, "api_key": "k"}) is None
 
     def test_absent_or_blank(self):
         assert insecure_immich_url({}) is None
@@ -87,7 +94,9 @@ class TestInsecureImmichUrl:
     def test_loopback_names(self):
         assert is_loopback_url("http://localhost:2283")
         assert is_loopback_url("http://127.0.0.1:2283")
+        assert is_loopback_url("http://127.8.9.10:2283")  # all of 127/8
         assert not is_loopback_url("http://nas:2283")
+        assert not is_loopback_url("http://10.0.0.14:2283")
 
 
 class TestDashboardBind:

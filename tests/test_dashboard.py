@@ -944,3 +944,18 @@ class TestStatusCacheUnderThreads:
         with patch.object(d, "_compute_status", side_effect=refresh_then_toggle):
             d.get_status({})
         assert d._cache_ts == 0  # the stale snapshot was not cached
+
+    def test_a_slow_refresh_is_fresh_when_it_lands(self):
+        import immich_accelerator.dashboard as d
+
+        clock = {"t": 100.0}
+
+        def slow(_config):
+            clock["t"] += 10  # longer than the TTL
+            return {"ok": True}
+
+        with patch.object(d.time, "monotonic", side_effect=lambda: clock["t"]), \
+                patch.object(d, "_compute_status", side_effect=slow) as compute:
+            d.get_status({})
+            d.get_status({})  # the waiter behind it reads the cache
+        assert compute.call_count == 1

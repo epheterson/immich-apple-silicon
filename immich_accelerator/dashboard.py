@@ -47,6 +47,7 @@ _cache_ts: float = 0
 # Immich calls while the rest wait for its answer, and the generation lets a
 # settings change discard a refresh that started before it.
 _status_lock = threading.Lock()
+_publish_lock = threading.Lock()  # guards _cache_gen with the cache write
 _cache_gen = 0
 _CACHE_TTL = 3  # seconds
 
@@ -211,22 +212,30 @@ def get_status(config: dict) -> dict:
     if time.monotonic() - _cache_ts < _CACHE_TTL and _cache:
         return _cache
     with _status_lock:
-        now = time.monotonic()
-        if now - _cache_ts < _CACHE_TTL and _cache:
+        if time.monotonic() - _cache_ts < _CACHE_TTL and _cache:
             return _cache  # another request filled it while this one waited
         gen = _cache_gen
         status = _compute_status(config)
-        if gen == _cache_gen:
-            _cache = status
-            _cache_ts = now
+        with _publish_lock:
+            if gen == _cache_gen:
+                _cache = status
+                # Stamped when the refresh lands: a refresh slower than the TTL
+                # would otherwise be stale on arrival, and every waiting poll
+                # would run its own after it.
+                _cache_ts = time.monotonic()
         return status
 
 
 def invalidate_status() -> None:
-    """Make the next status request recompute, discarding one in flight."""
+    """Make the next status request recompute, discarding one in flight.
+
+    Takes only the short publish lock, never _status_lock, because it runs on
+    the event loop and a refresh can hold _status_lock for seconds.
+    """
     global _cache_gen, _cache_ts
-    _cache_gen += 1
-    _cache_ts = 0
+    with _publish_lock:
+        _cache_gen += 1
+        _cache_ts = 0
 
 
 def _compute_status(config: dict) -> dict:
