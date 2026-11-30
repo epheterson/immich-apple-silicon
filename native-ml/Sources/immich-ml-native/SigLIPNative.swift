@@ -346,9 +346,32 @@ final class SigLIPNative {
         let existed = FileManager.default.fileExists(atPath: dir.path)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         sweepPartials(dir: dir, name: name)
+        // The digest pass over several GB runs after the download's own
+        // progress has cleared; count it as a fetch so the inference watchdog
+        // does not take it for a stuck call.
+        ZooCLIP.trackFetch()
+        defer { ZooCLIP.untrackFetch() }
+        // Fetched under a .tmp- name (which sweepPartials reclaims) and only
+        // renamed to model.safetensors once it passes, because the size check
+        // above trusts whatever is there: a file stored first and checked
+        // second would survive a crash in between.
+        let staged = dir.appendingPathComponent(".tmp-verify-model.safetensors")
         do {
-            try fetchWeights(hfRepo: hfRepo, name: name, dst: dst)
+            try fetchWeights(hfRepo: hfRepo, name: name, dst: staged)
+            // Same check as the ONNX zoo, against the same kind of published
+            // digest. This file is up to 4.5 GB of input to mlx, and the
+            // eight-way ranged fetch makes a silently wrong body plausible in
+            // more ways than a single connection did.
+            if let why = ModelIntegrity.mismatch(
+                fileAt: staged, path: "model.safetensors", repo: hfRepo) {
+                try? FileManager.default.removeItem(at: staged)
+                throw PredictError(status: "422 Unprocessable Entity",
+                                   message: "model \(name): \(why)")
+            }
+            try? FileManager.default.removeItem(at: dst)
+            try FileManager.default.moveItem(at: staged, to: dst)
         } catch {
+            try? FileManager.default.removeItem(at: staged)
             // Both fetch paths are all-or-nothing, so a failure leaves the
             // folder empty. Remove it if this call made it, as ZooCLIP does.
             if !existed && ZooCLIP.holdsNoFiles(dir) {

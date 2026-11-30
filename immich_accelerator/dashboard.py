@@ -8,10 +8,12 @@ Usage:
     python -m immich_accelerator dashboard          # http://localhost:8422
     python -m immich_accelerator dashboard --port 9000
 
-Security note: The dashboard renders data from the local Immich database
-and system metrics. All data sources are trusted (localhost only). The
-HTML rendering uses template literals with numeric/string data from our
-own API — no user-supplied content is rendered as HTML.
+Security note: the dashboard has no authentication. It renders data from the
+local Immich database and system metrics, and its POST endpoints can queue
+Immich work. It binds every interface by default so a phone on the same LAN can
+watch progress; set "dashboard_host": "127.0.0.1" in config.json to restrict it
+to this Mac. The page builds its DOM with textContent rather than innerHTML, so
+values from the API are never parsed as markup.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 
 from .common import (
@@ -39,6 +42,13 @@ CONFIG_FILE = Path.home() / ".immich-accelerator" / "config.json"
 # Cache to avoid hammering the DB on every request
 _cache: dict = {}
 _cache_ts: float = 0
+# The status endpoint runs on FastAPI's thread pool, so several polling tabs can
+# miss the cache at once. The lock lets one of them do the seconds of psql and
+# Immich calls while the rest wait for its answer, and the generation lets a
+# settings change discard a refresh that started before it.
+_status_lock = threading.Lock()
+_publish_lock = threading.Lock()  # guards _cache_gen with the cache write
+_cache_gen = 0
 _CACHE_TTL = 3  # seconds
 
 _static_hw: dict | None = None
@@ -199,10 +209,36 @@ def get_status(config: dict) -> dict:
     """Get full accelerator status. Cached for _CACHE_TTL seconds."""
     global _cache, _cache_ts
 
-    now = time.monotonic()
-    if now - _cache_ts < _CACHE_TTL and _cache:
+    if time.monotonic() - _cache_ts < _CACHE_TTL and _cache:
         return _cache
+    with _status_lock:
+        if time.monotonic() - _cache_ts < _CACHE_TTL and _cache:
+            return _cache  # another request filled it while this one waited
+        gen = _cache_gen
+        status = _compute_status(config)
+        with _publish_lock:
+            if gen == _cache_gen:
+                _cache = status
+                # Stamped when the refresh lands: a refresh slower than the TTL
+                # would otherwise be stale on arrival, and every waiting poll
+                # would run its own after it.
+                _cache_ts = time.monotonic()
+        return status
 
+
+def invalidate_status() -> None:
+    """Make the next status request recompute, discarding one in flight.
+
+    Takes only the short publish lock, never _status_lock, because it runs on
+    the event loop and a refresh can hold _status_lock for seconds.
+    """
+    global _cache_gen, _cache_ts
+    with _publish_lock:
+        _cache_gen += 1
+        _cache_ts = 0
+
+
+def _compute_status(config: dict) -> dict:
     # Service health
     import urllib.request as _urlreq
 
@@ -468,9 +504,6 @@ def get_status(config: dict) -> dict:
         "attention": attention(CONFIG_FILE.parent),
         "auto_requeue": auto_requeue_enabled(CONFIG_FILE.parent),
     }
-
-    _cache = status
-    _cache_ts = now
     return status
 
 
@@ -510,12 +543,16 @@ def create_app(config: dict):
     async def index():
         return _load_html()
 
+    # Plain def, not async: both handlers block on urlopen and ps for seconds,
+    # and FastAPI runs a def handler on its thread pool. As async they ran on
+    # the event loop and froze every other request, the page included, until
+    # Immich answered. (Found by mmmorks.)
     @app.get("/api/status")
-    async def api_status():
+    def api_status():
         return JSONResponse(get_status(_reload_config(config)))
 
     @app.post("/api/requeue")
-    async def api_requeue():
+    def api_requeue():
         """Queue whatever Immich has not done yet, every stage."""
         live = _reload_config(config)
         api_key = live.get("api_key", "")
@@ -538,8 +575,7 @@ def create_app(config: dict):
         except OSError as e:
             log.warning("could not save auto_requeue: %s", e)
             return JSONResponse({"error": "could not save the setting"}, status_code=500)
-        global _cache_ts
-        _cache_ts = 0  # the next status shows the new value
+        invalidate_status()  # the next status shows the new value
         return JSONResponse({"auto_requeue": enabled})
 
     # Annotated here, not in the signature: this module uses postponed
@@ -551,10 +587,14 @@ def create_app(config: dict):
     return app
 
 
-def run_dashboard(config: dict, port: int = 8420):
-    """Start the dashboard server."""
+def run_dashboard(config: dict, port: int = 8420, host: str = "0.0.0.0"):
+    """Start the dashboard server.
+
+    *host* comes from config ("dashboard_host"), validated by
+    common.bind_host, and is only ever "0.0.0.0" or "127.0.0.1".
+    """
     import uvicorn
 
     app = create_app(config)
-    log.info("Dashboard: http://localhost:%d", port)
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    log.info("Dashboard: http://%s:%d", "localhost" if host == "0.0.0.0" else host, port)
+    uvicorn.run(app, host=host, port=port, log_level="warning")

@@ -13,6 +13,8 @@ Every test here simulates an environment the maintainer doesn't have.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import venv
 from pathlib import Path
@@ -157,6 +159,7 @@ class TestDashboardDependenciesAreAvailable:
             "logging",
             "os",
             "subprocess",
+            "threading",
             "time",
             "pathlib",
             "urllib",
@@ -1331,6 +1334,18 @@ class TestNodeVersionPreflight:
         # And the bare version must be GONE, no lingering duplicate.
         assert 'depends_on "node"\n' not in template
 
+    def test_formula_builds_the_venv_on_one_python(self):
+        """The venv is built from python@3.13 and nothing else in the
+        formula names a different Python. python@3.11 is deprecated in
+        Homebrew from 2027-11-01; a stray 3.11 reference would pull it
+        back in, or build the venv on one Python and check it on another.
+        """
+        template = (REPO_ROOT / "scripts" / "render-formula.sh").read_text()
+        assert 'depends_on "python@3.13"' in template
+        assert set(re.findall(r"python@?3\.\d+", template)) == {"python@3.13", "python3.13"}
+        # The wrapper runs the venv's own python3, which any CPython venv has.
+        assert 'VENV_PY="#{libexec}/ml/venv/bin/python3"' in template
+
     def test_formula_renderer_has_no_backticks(self):
         """The formula is emitted through an UNQUOTED bash heredoc, where a
         backtick or $( ) is command substitution that injects shell output into
@@ -1363,6 +1378,23 @@ class TestNodeVersionPreflight:
             check=True,
         )
         return out.read_text()
+
+    def test_formula_builds_the_venv_through_post_install_steps(self, tmp_path):
+        """Homebrew 7 deprecated post_install and warns on every upgrade, so the
+        venv is built by post_install_steps running build-ml-venv.sh. post_install
+        survives only as the fallback for a Homebrew without post_install_steps,
+        and brew test checks the venv with the same script."""
+        formula = self._render_formula(tmp_path)
+        steps = formula.index("post_install_steps do")
+        fallback = formula.index("def post_install")
+        assert formula.index("if respond_to?(:post_install_steps)") < steps < fallback
+        test_block = formula[formula.index("test do") :]
+        for section in (formula[steps:fallback], formula[fallback:], test_block):
+            assert "scripts/build-ml-venv.sh" in section
+        assert "--verify" in test_block
+        script = REPO_ROOT / "scripts" / "build-ml-venv.sh"
+        assert os.access(script, os.X_OK)
+        subprocess.run(["bash", "-n", str(script)], check=True)
 
     def test_release_formula_runs_the_service_through_the_signed_launcher(
         self, tmp_path

@@ -421,7 +421,9 @@ struct ActionButton: View {
                 .frame(maxWidth: .infinity)
         }
         .controlSize(.regular)
-        .buttonStyle(.bordered)
+        .systemButtonStyle(prominent: prominent, before: .bordered)
+        // Before Tahoe a prominent action was a bordered button in the accent
+        // tint; glassProminent carries the accent itself.
         .tint(prominent ? .accentColor : nil)
         .disabled(disabled)
     }

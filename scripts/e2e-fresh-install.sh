@@ -80,13 +80,13 @@ rm -rf "$DATA" "$UPLOAD"
 mkdir -p "$DATA" "$UPLOAD"
 
 # Bootstrap pre-installs fastapi + uvicorn[standard] into the system
-# python@3.11 site-packages so per-run E2E is network-independent
+# python@3.13 site-packages so per-run E2E is network-independent
 # and not flaky on VM DNS. The formula's ml venv ships the same
 # package composition — this test is still a faithful proxy for
 # "does dashboard.create_app resolve its deps at runtime?"
-PY="/opt/homebrew/bin/python3.11"
+PY="/opt/homebrew/bin/python3.13"
 if [ ! -x "$PY" ]; then
-    PY="/opt/homebrew/opt/python@3.11/bin/python3.11"
+    PY="/opt/homebrew/opt/python@3.13/bin/python3.13"
 fi
 
 log "step 1: python + fastapi + uvicorn + stub-ML deps importable"
