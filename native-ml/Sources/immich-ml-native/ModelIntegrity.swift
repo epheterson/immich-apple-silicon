@@ -81,7 +81,10 @@ enum ModelIntegrity {
             }
         }
         guard let got = digest(fileAt: url, gitBlob: algorithm == "SHA-1") else {
-            return "could not read \(path) back to check it"
+            // A read error says nothing about the bytes, and a mismatch makes
+            // the caller delete what may be a good multi-GB download.
+            print("[native-ml] could not read \(path) back to check it; keeping it unchecked")
+            return nil
         }
         if got != want {
             return "\(path) failed its \(algorithm) check "

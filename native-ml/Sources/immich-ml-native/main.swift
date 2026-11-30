@@ -231,7 +231,15 @@ if CommandLine.arguments.contains("serve") {
     // Set by the CLI from config.json ("ml_host"). Default unchanged: every
     // interface, because Immich in Docker reaches this Mac through
     // host.docker.internal rather than loopback.
-    let host = ProcessInfo.processInfo.environment["ML_HOST"] ?? "0.0.0.0"
+    // Same rule as the CLI's bind_host, for a binary run by hand: unset or
+    // blank is every interface, and anything but "0.0.0.0" means this Mac
+    // only, so a typo never widens the listener.
+    let rawHost = (ProcessInfo.processInfo.environment["ML_HOST"] ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let host = (rawHost.isEmpty || rawHost == "0.0.0.0") ? "0.0.0.0" : "127.0.0.1"
+    if !rawHost.isEmpty && !["0.0.0.0", "127.0.0.1", "localhost", "::1"].contains(rawHost) {
+        print("[native-ml] ignoring ML_HOST=\(rawHost); listening on this Mac only")
+    }
     let models = Models(clipDir: MODEL, arcfacePath: ARCFACE)
     print("[native-ml] models ready (clip=\(MODEL), arcface=\(models.arcfaceAvailable ? "ok" : "MISSING"))")
     // The "listening" line comes from startServer's state handler once the port

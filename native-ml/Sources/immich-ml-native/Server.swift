@@ -108,7 +108,7 @@ private final class Conn {
 // Binds *host*: "0.0.0.0" (every interface, the default, because Immich in
 // Docker reaches the Mac through host.docker.internal, which is not loopback)
 // or "127.0.0.1" (this Mac only, for an install whose worker runs here too).
-// Anything else is refused by the caller's config validation.
+// main.swift narrows ML_HOST to one of the two before calling this.
 func startServer(port: UInt16, models: Models, maxConcurrent: Int = 4,
                  host: String = "0.0.0.0") {
     let sem = DispatchSemaphore(value: maxConcurrent)
@@ -117,7 +117,7 @@ func startServer(port: UInt16, models: Models, maxConcurrent: Int = 4,
         FileHandle.standardError.write(Data("[native-ml] invalid port \(port)\n".utf8))
         exit(64)   // EX_USAGE
     }
-    let wildcard = (host == "0.0.0.0" || host == "::")
+    let wildcard = (host == "0.0.0.0")
     let params = NWParameters.tcp
     if !wildcard {
         // The port argument to NWListener(using:on:) is only sugar for this

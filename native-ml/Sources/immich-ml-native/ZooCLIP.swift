@@ -549,6 +549,22 @@ final class ZooCLIP {
                     }
                     continue
                 }
+                // The length check above proves that some bytes of the right
+                // size arrived. This proves they are the right bytes, against
+                // the digest Hugging Face publishes for the same file. Checked
+                // before the file reaches the cache: the size>0 check above
+                // trusts anything already there, so a wrong file stored first
+                // and checked second would survive a crash in between.
+                if let why = ModelIntegrity.mismatch(
+                    fileAt: tmp, path: f, repo: "immich-app/\(name)") {
+                    try? FileManager.default.removeItem(at: tmp)
+                    lastError = why
+                    if attempt < 3 {
+                        print("[native-ml] retrying \(name)/\(f) (\(why))")
+                        Thread.sleep(forTimeInterval: Double(attempt) * 2)
+                    }
+                    continue
+                }
                 do {
                     // replaceItemAt requires an atomic rename and throws
                     // EXDEV ("Cross-device link") instead of falling back
@@ -568,18 +584,6 @@ final class ZooCLIP {
             guard stored else {
                 throw PredictError(status: "422 Unprocessable Entity",
                                    message: "model \(name): download failed for \(f) (\(lastError))")
-            }
-
-            // The length check above proves that some bytes of the right size
-            // arrived. This proves they are the right bytes, against the digest
-            // Hugging Face publishes for the same file. A wrong model never
-            // fixes itself and the size>0 check below would cache it forever,
-            // so delete it and let the retry fetch it again.
-            if let why = ModelIntegrity.mismatch(
-                fileAt: dst, path: f, repo: "immich-app/\(name)") {
-                try? FileManager.default.removeItem(at: dst)
-                throw PredictError(status: "422 Unprocessable Entity",
-                                   message: "model \(name): \(why)")
             }
 
             completed += 1
