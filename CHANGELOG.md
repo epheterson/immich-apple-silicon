@@ -3,7 +3,7 @@
 ## 1.19.0 - 2026-11-29
 
 ### Added
-- **The dashboard and the ML engine can listen on this Mac only.** Set `"dashboard_host"` or `"ml_host"` to `"127.0.0.1"` (or `"localhost"`) in config.json. Any other value also means this Mac only, so a typo never opens a listener wider than intended. The default stays `"0.0.0.0"`, which is what lets a phone on the LAN see the dashboard and Immich in Docker reach the ML engine. Both keys survive `setup` re-runs. Thanks to @Talhamehar007.
+- **The dashboard and the ML engine can listen on this Mac only.** Set `"dashboard_host"` or `"ml_host"` to `"127.0.0.1"` (or `"localhost"`) in config.json. Any unsupported value also means this Mac only, so a typo never opens a listener wider than intended. The default stays `"0.0.0.0"`, which is what lets a phone on the LAN see the dashboard and Immich in Docker reach the ML engine. Both keys survive `setup` re-runs. Thanks to @Talhamehar007.
 - **Downloaded models are checked against the digests Hugging Face publishes.** A file of the right size but the wrong contents used to be cached forever. Both engines now compare every file with the repository's own listing and fetch a mismatch again. A listing that changed upstream is read again before a file is refused, and if the listing can't be reached, the download goes ahead as before. Thanks to @Talhamehar007.
 
 ### Changed

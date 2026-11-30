@@ -124,8 +124,10 @@ if ! ssh "${SSH_KEY_OPTS[@]}" "$VM_USER@$VM_IP" "echo ok" 2>/dev/null | grep -q 
 fi
 log "Key auth OK"
 
-# Check for bootstrap marker — if present, we're already done
-if ssh "${SSH_KEY_OPTS[@]}" "$VM_USER@$VM_IP" "test -f /Users/$VM_USER/.bootstrapped" 2>/dev/null; then
+# Check for bootstrap marker; if present, we are already done. Named for the
+# Python it installs, so a baseline bootstrapped on an older python@3.x runs
+# again instead of exiting with the wrong interpreter.
+if ssh "${SSH_KEY_OPTS[@]}" "$VM_USER@$VM_IP" "test -f /Users/$VM_USER/.bootstrapped-py313" 2>/dev/null; then
     log "VM is already bootstrapped. Stopping and exiting."
     tart stop "$BOOTSTRAP_VM"
     trap - EXIT
@@ -220,7 +222,7 @@ echo "wrote synthetic firmlink entry to both /etc/synthetic.d and /etc/synthetic
 # The E2E's step 3 populates this with corePlugin and geodata.
 mkdir -p /Users/admin/.immich-accelerator/build-data
 
-touch ~/.bootstrapped
+touch ~/.bootstrapped-py313
 echo "bootstrap inner script complete"
 INNER
 chmod +x "$INNER_SCRIPT"

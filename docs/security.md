@@ -38,11 +38,7 @@ restrict either one to this Mac, set its host in `config.json` and restart:
 }
 ```
 
-Only those two values are accepted (`0.0.0.0` for every interface, `127.0.0.1`
-for loopback). Every liveness check the accelerator runs probes loopback, so a
-listener bound to one specific LAN address would look dead to the supervisor
-and be started twice; other values are ignored with a warning rather than
-half-supported. The keys survive `setup` re-runs and upgrades.
+Two values are supported: `0.0.0.0` for every interface and `127.0.0.1` for this Mac only (`localhost` and `::1` mean the same). Any other value listens on this Mac only, with a warning, so a typo never opens a listener wider than intended. A specific LAN address is not supported: every liveness check the accelerator runs probes loopback, so a listener bound to one LAN address would look dead to the supervisor and be started twice. The keys survive `setup` re-runs and upgrades.
 
 `"ml_host": "127.0.0.1"` requires the worker to run on this Mac. A split
 deployment whose Immich is in Docker on another machine (or in Docker on this
