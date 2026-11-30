@@ -2306,14 +2306,20 @@ const fake = () => {
         used = tmp_path / "used"
         vips = tmp_path / "vips_stub.sh"
         # Each decoder takes the lowest free slot, so the highest slot ever
-        # taken is how many ran at once.
+        # taken is how many ran at once. It holds its slot until three
+        # decodes have started (or 5s pass), so a slow runner can't let one
+        # finish before the third starts; with fewer allowed, the wait times
+        # out and the assertion below still fails.
         self._stub(
             vips,
             "for i in 1 2 3 4; do\n"
             f'  if mkdir "{slots}/$i" 2>/dev/null; then s=$i; break; fi\n'
             "done\n"
             f'echo "$s" >> "{used}"\n'
-            "sleep 0.5\n"
+            "n=0\n"
+            f'while [ "$(wc -l < "{used}")" -lt 3 ] && [ $n -lt 50 ]; do\n'
+            "  sleep 0.1; n=$((n+1))\n"
+            "done\n"
             f'rmdir "{slots}/$s"\n' + self._TIFF,
         )
         files = []
