@@ -27,6 +27,8 @@ jobs:
       sha256: ${{ steps.pkg.outputs.sha256 }}
       menubar_sha256: ${{ steps.menubar.outputs.sha256 }}
       menubar_notarized: ${{ steps.menubar.outputs.notarized }}
+      # outcome, not conclusion: continue-on-error turns the conclusion green.
+      menubar_outcome: ${{ steps.menubar.outcome }}
       service_sha256: ${{ steps.service.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -366,8 +368,10 @@ jobs:
           ruby -c "$OUT"
 
       - name: Render menu-bar cask
-        # Skipped when the menubar build failed (no sha); formula still ships.
-        if: needs.build-native.outputs.menubar_sha256 != ''
+        # Skipped when the menubar step failed, including after its sha was
+        # written (a failed zip or appcast upload), so the cask never points at
+        # an asset that is not there. The formula still ships.
+        if: needs.build-native.outputs.menubar_outcome == 'success'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           REPO: ${{ github.repository }}
@@ -424,11 +428,19 @@ jobs:
           git commit -m "Update formula (+ menubar cask) to v${TAG#v}"
           git push
 
-      # The menu-bar build is best-effort so it cannot hold back the formula,
+      # The menu-bar step is best-effort so it cannot hold back the formula,
       # which has shipped by now. Turn its failure red here, so a release
       # without the app (or its Sparkle appcast) is never a quiet success.
+      # Keyed on the step's outcome, not its sha output: the sha is written
+      # before the zip and the appcast are uploaded, and either can still fail.
       - name: Fail when the menu-bar app did not ship
-        if: needs.build-native.outputs.menubar_sha256 == ''
+        if: needs.build-native.outputs.menubar_outcome != 'success'
+        env:
+          SHA: ${{ needs.build-native.outputs.menubar_sha256 }}
         run: |
-          echo "::error::The menu-bar app failed to build; the formula shipped, the cask and appcast did not. See the build-native job."
+          if [ -z "$SHA" ]; then
+            echo "::error::The menu-bar app failed to build; the formula shipped, the cask and appcast did not. See the build-native job."
+          else
+            echo "::error::The menu-bar app built, but its upload or appcast publish failed; the cask was left on the previous version. See the build-native job."
+          fi
           exit 1
