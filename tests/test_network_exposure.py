@@ -117,6 +117,8 @@ class TestDashboardBind:
             run=lambda app, host, port, log_level: seen.update(host=host, port=port)
         )
         monkeypatch.setitem(sys.modules, "uvicorn", fake)
+        # The fast CI job runs without fastapi; the app itself is not under test.
+        monkeypatch.setattr(dashboard, "create_app", lambda config: object())
         dashboard.run_dashboard({"version": "test"}, port=8420, host=BIND_LOOPBACK)
         assert seen == {"host": BIND_LOOPBACK, "port": 8420}
 
