@@ -96,7 +96,7 @@ class TestInsecureImmichUrl:
         assert is_loopback_url("http://127.0.0.1:2283")
         assert is_loopback_url("http://127.8.9.10:2283")  # all of 127/8
         assert not is_loopback_url("http://nas:2283")
-        assert not is_loopback_url("http://10.0.0.14:2283")
+        assert not is_loopback_url("http://192.0.2.14:2283")
 
 
 class TestDashboardBind:
