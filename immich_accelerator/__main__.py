@@ -2949,6 +2949,11 @@ def is_mounted(point: str) -> bool:
     probe can report a healthy mount as unreachable when the server is merely
     slow. Without this check, one slow NAS could leave the path buried under a
     pile of mounts that only a reboot fully unwinds.
+
+    An autofs entry counts as mounted, on purpose (#213). With an /etc/fstab
+    share, autofs keeps `map -static on <point> (autofs, ...)` in the table
+    after the NFS mount underneath idles out, and mounts it again on the next
+    read. Treating that as gone would pause the worker every idle hour.
     """
     try:
         out = subprocess.run(

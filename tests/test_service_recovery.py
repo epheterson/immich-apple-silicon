@@ -736,6 +736,20 @@ class TestOnlyTheLibrarysOwnMountMaySpeakForIt:
         with patch.object(m, "is_mounted", return_value=False):
             assert m.library_mount_gone(cfg) == (False, "")
 
+    def test_an_autofs_entry_counts_as_mounted(self):
+        """#213: after an /etc/fstab NFS share idles out, only autofs's own
+        entry is left, and the next read mounts it again. Calling that gone
+        would pause the worker every idle hour."""
+        table = (
+            "/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n"
+            "map -static on /System/Volumes/Data/immich (autofs, automounted, nobrowse)\n"
+        )
+        with patch.object(
+            m.subprocess, "run", return_value=MagicMock(stdout=table, returncode=0)
+        ):
+            assert m.is_mounted("/System/Volumes/Data/immich")
+            assert not m.is_mounted("/System/Volumes/Data/other")
+
     def test_the_libraries_own_mount_still_answers_normally(self):
         cfg = {
             "upload_mount": "/nas/immich",
