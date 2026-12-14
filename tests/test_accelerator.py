@@ -2867,6 +2867,39 @@ class TestWorkerPortsFromConfig:
         assert env["REDIS_PORT"] == "6379"
 
 
+class TestImmichMlConfig:
+    """ml-test names the CLIP model Immich is configured with (#116)."""
+
+    def _fetch(self, config):
+        import immich_accelerator.__main__ as m
+
+        resp = MagicMock()
+        resp.read.return_value = json.dumps(
+            {"machineLearning": {"clip": {"modelName": "ViT-B-16-SigLIP__webli"}}}
+        ).encode()
+        resp.__enter__.return_value = resp
+        resp.__exit__.return_value = False
+        with patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            model = m._immich_clip_model(config)
+        urls = [c.args[0].full_url for c in urlopen.call_args_list]
+        return model, urls
+
+    def test_a_local_install_asks_the_immich_on_this_mac(self):
+        """A local install records no immich_url, so ml-test and the self-test
+        fell back to the default models even with an api_key set."""
+        model, urls = self._fetch({"api_key": "k"})
+        assert urls == ["http://127.0.0.1:2283/api/system-config"]
+        assert model == "ViT-B-16-SigLIP__webli"
+
+    def test_a_split_install_asks_its_immich_url(self):
+        _, urls = self._fetch({"api_key": "k", "immich_url": "http://nas:2283"})
+        assert urls == ["http://nas:2283/api/system-config"]
+
+    def test_no_api_key_asks_nothing(self):
+        model, urls = self._fetch({})
+        assert model is None and urls == []
+
+
 class TestWorkerWithoutML:
     """Worker on, ML off. New in 1.9.0, and the env var is the subtle part."""
 

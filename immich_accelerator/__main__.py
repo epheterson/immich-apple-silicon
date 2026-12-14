@@ -4443,7 +4443,10 @@ def _immich_ml_config(config: dict) -> dict:
     import urllib.error
     import urllib.request
 
-    base, key = config.get("immich_url"), config.get("api_key")
+    # A local install records no immich_url: Immich is on this Mac. Same
+    # default as _auto_requeue.
+    base = config.get("immich_url") or "http://127.0.0.1:2283"
+    key = config.get("api_key")
     if not base or not key:
         return {}
     req = urllib.request.Request(
