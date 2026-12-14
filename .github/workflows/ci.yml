@@ -178,7 +178,7 @@ jobs:
           os.makedirs(photos, exist_ok=True)
           data = str(test_dir / 'data')
           os.makedirs(data, exist_ok=True)
-          compose = _COMPOSE_TEMPLATE.replace('{photos_mount}', f'{photos}:{photos}:ro').replace('{user_line}', '')
+          compose = _COMPOSE_TEMPLATE.replace('{photos_mount}', f'{photos}:{photos}:ro').replace('{user_line}', f'    user: \"{os.getuid()}\"\n')
           (test_dir / 'docker-compose.yml').write_text(compose)
           pw = secrets.token_urlsafe(24)
           env = f'UPLOAD_LOCATION={data}\nDB_PASSWORD={pw}\nDB_HOSTNAME=immich_postgres\nDB_USERNAME=postgres\nDB_DATABASE_NAME=immich\nREDIS_HOSTNAME=immich_redis\n'
@@ -214,6 +214,18 @@ jobs:
         run: |
           docker ps --format "{{.Names}}\t{{.Status}}" | grep immich
           [ $(docker ps --format "{{.Names}}" | grep -c immich) -eq 3 ] || { echo "Not all containers running"; exit 1; }
+      - name: Verify all containers turn healthy
+        # The template carries upstream's healthchecks, and a real install runs
+        # the server as the user (run_as_user), as above. Running is not the
+        # same as healthy: a check that fails as that user would leave
+        # Immich "unhealthy" on every fresh install.
+        run: |
+          for i in $(seq 1 60); do
+            states=$(docker inspect -f '{{.Name}} {{.State.Health.Status}}' immich_server immich_postgres immich_redis)
+            echo "$states" | grep -vq ' healthy$' || { echo "$states"; exit 0; }
+            sleep 3
+          done
+          echo "$states"; exit 1
       - name: Verify setup detection
         run: |
           python3 -c "
