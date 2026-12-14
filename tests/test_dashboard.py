@@ -134,6 +134,21 @@ class TestQueryDb:
             assert "-h" in cmd
             assert "192.168.1.100" in cmd
 
+    def test_numeric_db_port_is_passed_to_psql_as_a_string(self):
+        config = {
+            "db_hostname": "192.168.1.100",
+            "db_port": 5432,
+            "db_username": "postgres",
+            "db_password": "secret",
+            "db_name": "immich",
+        }
+        with patch("os.path.exists", return_value=True), patch(
+            "immich_accelerator.dashboard._run", return_value="42"
+        ) as mock_run:
+            _query_db("SELECT 1", config)
+            cmd = mock_run.call_args[0][0]
+            assert cmd[cmd.index("-p") + 1] == "5432"
+
     def test_falls_back_to_docker_when_no_psql(self):
         config = {
             "db_hostname": "localhost",

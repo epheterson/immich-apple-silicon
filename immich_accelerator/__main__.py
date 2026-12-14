@@ -6484,12 +6484,12 @@ def _cmd_start(args):
         {
             "IMMICH_WORKERS_INCLUDE": "microservices",
             "DB_HOSTNAME": config["db_hostname"],
-            "DB_PORT": config["db_port"],
+            "DB_PORT": str(config["db_port"]),
             "DB_USERNAME": config["db_username"],
             "DB_PASSWORD": config.get("db_password", ""),
             "DB_DATABASE_NAME": config["db_name"],
             "REDIS_HOSTNAME": config["redis_hostname"],
-            "REDIS_PORT": config["redis_port"],
+            "REDIS_PORT": str(config["redis_port"]),
             "PATH": str(Path(node).parent) + ":" + os.environ.get("PATH", ""),
         }
     )
