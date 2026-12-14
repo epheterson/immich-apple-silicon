@@ -3201,7 +3201,28 @@ def library_mount(config: dict) -> str:
     """
     recipe = config.get("mount_recipe") or {}
     point = recipe.get("mountpoint") or ""
-    return point if _mount_covers(point, config.get("upload_mount") or "") else ""
+    root = config.get("upload_mount") or ""
+    if not point or not root:
+        return ""
+    if _mount_covers(point, root):
+        return point
+    # The recipe was recorded against the resolved path, because the mount
+    # table only knows resolved paths, so a configured path that goes through a
+    # symlink (the README's Option B, /data -> /Volumes/...) never covers it
+    # directly. Resolve the same way mount_recipe_for does: off-thread, and
+    # cached against the mount table, so this forks no resolver per cycle. A
+    # resolver that times out answers None, which leaves the library unjudged,
+    # as it was before.
+    try:
+        table = subprocess.run(
+            ["/sbin/mount"], capture_output=True, text=True, timeout=10
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    resolved = _resolve_for_mount_table(root, table)
+    if resolved and resolved != root and _mount_covers(point, resolved):
+        return point
+    return ""
 
 
 def backends_down(config: dict) -> list[str]:
