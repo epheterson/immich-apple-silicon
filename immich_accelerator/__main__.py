@@ -9154,15 +9154,21 @@ def _remove_data_dir_keeping(keep: list[Path]) -> None:
         if _rmtree_or_explain(DATA_DIR, what="accelerator data"):
             log.info("Removed %s", DATA_DIR)
         return
+    complete = True
     for child in sorted(DATA_DIR.iterdir()):
         resolved = child.resolve() if not child.is_symlink() else child
         if any(k == resolved or k.is_relative_to(resolved) for k in keep):
             continue
         if child.is_dir() and not child.is_symlink():
-            _rmtree_or_explain(child, what="accelerator data")
+            complete = _rmtree_or_explain(child, what="accelerator data") and complete
         else:
-            child.unlink(missing_ok=True)
-    log.info("Removed the accelerator's files from %s", DATA_DIR)
+            try:
+                child.unlink(missing_ok=True)
+            except OSError as e:
+                log.error("Could not remove %s: %s", child, e)
+                complete = False
+    if complete:
+        log.info("Removed the accelerator's files from %s", DATA_DIR)
 
 
 def cmd_uninstall(_args):

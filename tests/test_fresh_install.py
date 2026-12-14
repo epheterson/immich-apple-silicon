@@ -4281,6 +4281,13 @@ class TestUninstallKeepsImmichsOwnFiles:
         m.cmd_uninstall(None)
         assert not self.data.exists()
 
+    def test_a_failed_removal_is_not_reported_as_done(self, monkeypatch, caplog):
+        self._fresh_install(self.data / "data")
+        monkeypatch.setattr(m, "_rmtree_or_explain", lambda path, *, what: False)
+        with caplog.at_level(logging.INFO):
+            m.cmd_uninstall(None)
+        assert "Removed the accelerator's files" not in caplog.text
+
     def test_the_prompt_names_what_it_keeps(self, caplog):
         self._fresh_install(self.data / "data")
         with caplog.at_level(logging.INFO):
