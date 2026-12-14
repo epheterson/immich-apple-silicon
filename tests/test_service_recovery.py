@@ -806,6 +806,26 @@ class TestOnlyTheLibrarysOwnMountMaySpeakForIt:
         assert self._gone_via(resolver, cycles=10) == [(True, "/Volumes/photos")] * 10
         assert calls == ["/data"]
 
+    def test_a_repointed_symlink_is_noticed_once_the_cache_expires(self):
+        """The share dropped and the worker paused; then /data was pointed at
+        a local disk. The mount table did not change, so only the cache's
+        expiry lets the watcher see it and start the worker again."""
+        targets = ["/Volumes/photos/immich"]
+        def resolver(path, timeout=5):
+            return targets[0]
+        clock = [1000.0]
+        with patch.object(m.time, "monotonic", side_effect=lambda: clock[0]):
+            assert self._gone_via(resolver) == [(True, "/Volumes/photos")]
+            targets[0] = "/Users/you/Pictures/immich"
+            with patch.object(
+                m.subprocess, "run",
+                return_value=MagicMock(stdout=self.TABLE_WITHOUT_SHARE, returncode=0),
+            ), patch.object(m, "_resolve_offthread", side_effect=resolver), \
+                    patch.object(m, "is_mounted", return_value=False):
+                assert m.library_mount_gone(dict(self.OPTION_B)) == (True, "/Volumes/photos")
+                clock[0] += m._RESOLVED_TTL
+                assert m.library_mount_gone(dict(self.OPTION_B)) == (False, "")
+
     def test_a_symlink_now_pointing_at_a_local_disk_is_not_judged(self):
         """The stale-recipe rule still holds through a symlink."""
         def resolver(path, timeout=5):

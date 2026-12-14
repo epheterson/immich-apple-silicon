@@ -2873,21 +2873,28 @@ def mount_recipe_for(root: str) -> dict | None:
 # resolve" from then on against an unchanged table, so the watcher would never
 # look again once the server came back, and never remount it. Retrying is the
 # behaviour this module exists for, and it is bounded by the resolver timeout.
-_RESOLVED_FOR_TABLE: tuple[tuple[str, str], str] | None = None
+_RESOLVED_FOR_TABLE: tuple[tuple[str, str], str, float] | None = None
+# A symlink can be pointed somewhere else without the mount table changing.
+# Checking the link itself could hang on a dead mount, so the cached answer
+# just expires: a paused worker whose /data was repointed to a local disk
+# starts again within this long instead of waiting for the next mount event.
+_RESOLVED_TTL = 600.0
 
 
 def _resolve_for_mount_table(root: str, out: str) -> str | None:
-    """_resolve_offthread(root), reused while the mount table is unchanged."""
+    """_resolve_offthread(root), reused while the mount table is unchanged
+    (for up to _RESOLVED_TTL seconds)."""
     global _RESOLVED_FOR_TABLE
     key = (root, out)
     # Read once. Two reads could take the key from one entry and the value from
     # another if a second thread replaced it in between.
     cached = _RESOLVED_FOR_TABLE
-    if cached is not None and cached[0] == key:
+    now = time.monotonic()
+    if cached is not None and cached[0] == key and now - cached[2] < _RESOLVED_TTL:
         return cached[1]
     resolved = _resolve_offthread(root)
     if resolved is not None:
-        _RESOLVED_FOR_TABLE = (key, resolved)
+        _RESOLVED_FOR_TABLE = (key, resolved, now)
     return resolved
 
 
