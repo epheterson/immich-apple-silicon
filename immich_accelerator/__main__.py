@@ -3214,12 +3214,15 @@ def library_mount(config: dict) -> str:
     # resolver that times out answers None, which leaves the library unjudged,
     # as it was before.
     try:
-        table = subprocess.run(
+        listing = subprocess.run(
             ["/sbin/mount"], capture_output=True, text=True, timeout=10
-        ).stdout
+        )
     except (OSError, subprocess.SubprocessError):
         return ""
-    resolved = _resolve_for_mount_table(root, table)
+    # An empty table from a failed run would still resolve and get cached.
+    if listing.returncode != 0:
+        return ""
+    resolved = _resolve_for_mount_table(root, listing.stdout)
     if resolved and resolved != root and _mount_covers(point, resolved):
         return point
     return ""
