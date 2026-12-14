@@ -4380,3 +4380,44 @@ class TestInstallingSoftwareNeedsConsent:
         )
         assert m._brew_install("vips") is False
         assert ran == []
+
+
+class TestComposeTracksUpstream:
+    """The fresh-install template and docker/docker-compose.yml describe the
+    same stack, and both follow Immich's own docker-compose.yml. They drifted
+    apart once: the reference file was still on redis:6.2 and the old
+    pgvecto-rs image long after the template had moved on."""
+
+    REFERENCE = Path(__file__).parent.parent / "docker" / "docker-compose.yml"
+
+    @staticmethod
+    def _images(text: str) -> dict[str, str]:
+        import re
+
+        found = {}
+        for name in ("postgres", "valkey"):
+            m_ = re.search(rf"^\s*image:\s*(\S*/{name}:\S+)", text, re.M)
+            assert m_, f"no {name} image"
+            found[name] = m_.group(1)
+        return found
+
+    def test_both_files_use_the_same_backing_images(self):
+        assert self._images(_COMPOSE_TEMPLATE) == self._images(
+            self.REFERENCE.read_text()
+        )
+
+    def test_backing_images_are_pinned_by_digest_as_upstream_pins_them(self):
+        for ref in self._images(_COMPOSE_TEMPLATE).values():
+            assert "@sha256:" in ref, ref
+
+    @pytest.mark.parametrize("text_of", ["template", "reference"])
+    def test_upstream_database_and_healthcheck_settings(self, text_of):
+        text = (
+            _COMPOSE_TEMPLATE if text_of == "template" else self.REFERENCE.read_text()
+        )
+        # Postgres needs more than Docker's 64MB default /dev/shm for parallel
+        # queries; upstream sets this on the database service.
+        assert "shm_size: 128mb" in text
+        assert "redis-cli ping | grep -q PONG || exit 1" in text
+        assert text.count("disable: false") == 2, "server and database healthchecks"
+        assert "host.docker.internal:3003" in text
