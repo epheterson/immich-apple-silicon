@@ -2834,6 +2834,17 @@ class TestComponentToggle:
             save.assert_not_called()
 
 
+class TestWorkerPortsFromConfig:
+    """config.json is hand-edited, and ml_port beside these is a JSON number."""
+
+    def test_numeric_ports_reach_the_worker_as_strings(self, tmp_data_dir):
+        """Popen rejects a non-string env value with TypeError, which is not
+        a RuntimeError, so the watcher would go down with it."""
+        env = _worker_env_for({"db_port": 5432, "redis_port": 6379})
+        assert env["DB_PORT"] == "5432"
+        assert env["REDIS_PORT"] == "6379"
+
+
 class TestWorkerWithoutML:
     """Worker on, ML off. New in 1.9.0, and the env var is the subtle part."""
 
