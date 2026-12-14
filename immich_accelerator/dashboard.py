@@ -113,7 +113,7 @@ def _query_db(sql: str, config: dict) -> str:
     """
     global _db_error_logged
     host = config.get("db_hostname", "localhost")
-    port = config.get("db_port", "5432")
+    port = str(config.get("db_port", "5432"))
     user = config.get("db_username", "postgres")
     password = config.get("db_password", "")
     db = config.get("db_name", "immich")

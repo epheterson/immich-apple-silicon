@@ -80,6 +80,17 @@ This only affects brand-new split installs. Once geodata is initialized it stays
 
 Immich automatically rewrites all file paths in the database on restart when `IMMICH_MEDIA_LOCATION` changes. It's safe, **but back up your database first**.
 
+## Same machine, library on a NAS
+
+Docker and the worker both run on the Mac, and the library lives on a NAS. The rule is the same as for split mode: mount the share on the Mac first, then bind-mount it into the container at the same absolute path, so the container and the native worker see the same files at the same path. A few macOS details matter on a Mac that reboots unattended. These come from a long-running OrbStack and Synology NFS setup ([#213](https://github.com/epheterson/immich-apple-silicon/issues/213), thanks @RxChi1d):
+
+- **Don't put an `/etc/fstab` mount under `/Volumes`.** (A share mounted from Finder or the accelerator's own remount is fine there, as in the split examples above.) At boot macOS clears empty folders there, so the mount never comes back. Use a path like `/System/Volumes/Data/immich` (with the stock `/- -static` line in `/etc/auto_master`).
+- **Raise the autofs idle timeout.** `/etc/fstab` mounts are run by autofs, which unmounts an idle share after an hour (`AUTOMOUNT_TIMEOUT=3600` in `/etc/autofs.conf`). The Mac mounts it again on the next read, but a container that held files through OrbStack's virtiofs keeps getting `EBADF` until it restarts, and thumbnails return 404. A long timeout (for example `AUTOMOUNT_TIMEOUT=2592000`) avoids that; check it again after major macOS updates. A container healthcheck that tests the library path will also surface it.
+- **Mount NFS on the Mac, not inside the Docker VM.** Inside the VM, NAT moves the source port off the privileged range and Synology refuses it, and the native worker can't see a mount inside the VM anyway. From the host, `rw,noowners,intr,resvport,rsize=131072,wsize=131072` works; the larger `rsize`/`wsize` made thumbnail reads about 4.7x faster than the default 32K.
+- **For a new setup, point `IMMICH_MEDIA_LOCATION` and the bind mount at the real mount point** (split mode's Option A). A `/data` symlink (Option B) needs an `/etc/synthetic.d` entry that only applies after a reboot; it is still the easier path for an existing stack whose library is already at `/data`, since nothing in the database has to move.
+
+The accelerator's own mount watcher trusts the mount table. With autofs, the autofs entry stays in the table after the share drops, so the watcher keeps treating the share as mounted. That's on purpose: autofs unmounting an idle share is normal and comes back on the next read, and pausing the worker every hour for it would be worse.
+
 ## ML-only network node
 
 This is the `worker off, ml on` case in [Choosing what runs](usage.md#choosing-what-runs), with a setup flag (`--ml-only`) that skips every Docker and database step.

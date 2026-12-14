@@ -129,7 +129,7 @@ immich-apple-silicon/
 ├── native-ml/           # Swift package: native ML engine (mlx-swift CLIP, Apple Vision faces/OCR, onnxruntime for the ONNX zoo + ArcFace)
 ├── menubar/             # SwiftUI menu-bar app: status at a glance, start/stop/restart, ml-test, logs
 ├── ml/                  # Git submodule: Python ML service fallback (managed fork of immich-ml-metal)
-├── docker/              # docker-compose.yml template, rendered into a user's install with their paths/env vars
+├── docker/              # Reference docker-compose.yml for an existing Immich stack (fresh installs render _COMPOSE_TEMPLATE instead)
 ├── launchd/             # LaunchAgent plist for non-Homebrew (git checkout) installs
 ├── scripts/             # E2E VM install harness, real-model ML preflight gates, benchmarks, Homebrew formula renderer
 ├── tests/               # pytest suite for immich_accelerator/ (compose templates, config parsing, fresh-install regressions)

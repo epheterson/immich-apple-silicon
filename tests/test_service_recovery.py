@@ -736,6 +736,20 @@ class TestOnlyTheLibrarysOwnMountMaySpeakForIt:
         with patch.object(m, "is_mounted", return_value=False):
             assert m.library_mount_gone(cfg) == (False, "")
 
+    def test_an_autofs_entry_counts_as_mounted(self):
+        """#213: after an /etc/fstab NFS share idles out, only autofs's own
+        entry is left, and the next read mounts it again. Calling that gone
+        would pause the worker every idle hour."""
+        table = (
+            "/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n"
+            "map -static on /System/Volumes/Data/immich (autofs, automounted, nobrowse)\n"
+        )
+        with patch.object(
+            m.subprocess, "run", return_value=MagicMock(stdout=table, returncode=0)
+        ):
+            assert m.is_mounted("/System/Volumes/Data/immich")
+            assert not m.is_mounted("/System/Volumes/Data/other")
+
     def test_the_libraries_own_mount_still_answers_normally(self):
         cfg = {
             "upload_mount": "/nas/immich",
@@ -746,6 +760,104 @@ class TestOnlyTheLibrarysOwnMountMaySpeakForIt:
             assert m.library_mount_gone(cfg) == (False, "/nas")
         with patch.object(m, "is_mounted", return_value=False):
             assert m.library_mount_gone(cfg) == (True, "/nas")
+
+    # --- a library path that goes through a symlink (README Option B) ---
+
+    OPTION_B = {
+        "upload_mount": "/data",
+        "media_id": "x",
+        "mount_recipe": {
+            "fstype": "smbfs",
+            "spec": "//user@nas/photos",
+            "mountpoint": "/Volumes/photos",
+        },
+    }
+    # The share has dropped: the table no longer lists it.
+    TABLE_WITHOUT_SHARE = "/dev/disk2s4s1 on / (apfs, sealed, local, read-only)\n"
+
+    def _gone_via(self, resolver, mounted=False, cycles=1, returncode=0):
+        m._RESOLVED_FOR_TABLE = None
+        with patch.object(
+            m.subprocess,
+            "run",
+            return_value=MagicMock(
+                stdout=self.TABLE_WITHOUT_SHARE, returncode=returncode
+            ),
+        ), patch.object(m, "_resolve_offthread", side_effect=resolver), patch.object(
+            m, "is_mounted", return_value=mounted
+        ):
+            return [m.library_mount_gone(dict(self.OPTION_B)) for _ in range(cycles)]
+
+    def test_a_symlinked_library_path_is_judged_by_its_recorded_mount(self):
+        """mount_recipe_for resolves /data before matching, so the recipe names
+        /Volumes/photos. Comparing that with the unresolved /data matched
+        nothing, and a dropped share was never noticed or remounted."""
+        def resolver(path, timeout=5):
+            return "/Volumes/photos/immich"
+        assert self._gone_via(resolver) == [(True, "/Volumes/photos")]
+        assert self._gone_via(resolver, mounted=True) == [(False, "/Volumes/photos")]
+
+    def test_the_symlink_is_resolved_once_per_mount_table(self):
+        """This runs every 30s cycle; #176 is what a resolver per cycle costs."""
+        calls = []
+        def resolver(path, timeout=5):
+            calls.append(path)
+            return "/Volumes/photos/immich"
+        assert self._gone_via(resolver, cycles=10) == [(True, "/Volumes/photos")] * 10
+        assert calls == ["/data"]
+
+    def test_a_repointed_symlink_is_noticed_once_the_cache_expires(self):
+        """The share dropped and the worker paused; then /data was pointed at
+        a local disk. The mount table did not change, so only the cache's
+        expiry lets the watcher see it and start the worker again."""
+        targets = ["/Volumes/photos/immich"]
+        def resolver(path, timeout=5):
+            return targets[0]
+        clock = [1000.0]
+        with patch.object(m.time, "monotonic", side_effect=lambda: clock[0]):
+            assert self._gone_via(resolver) == [(True, "/Volumes/photos")]
+            targets[0] = "/Users/you/Pictures/immich"
+            with patch.object(
+                m.subprocess, "run",
+                return_value=MagicMock(stdout=self.TABLE_WITHOUT_SHARE, returncode=0),
+            ), patch.object(m, "_resolve_offthread", side_effect=resolver), \
+                    patch.object(m, "is_mounted", return_value=False):
+                assert m.library_mount_gone(dict(self.OPTION_B)) == (True, "/Volumes/photos")
+                clock[0] += m._RESOLVED_TTL
+                assert m.library_mount_gone(dict(self.OPTION_B)) == (False, "")
+
+    def test_a_symlink_now_pointing_at_a_local_disk_is_not_judged(self):
+        """The stale-recipe rule still holds through a symlink."""
+        def resolver(path, timeout=5):
+            return "/Users/you/Pictures/immich"
+        assert self._gone_via(resolver) == [(False, "")]
+
+    def test_a_resolver_that_times_out_leaves_the_library_unjudged(self):
+        """Never pause the worker on a path that could not be resolved."""
+        def resolver(path, timeout=5):
+            return None
+        assert self._gone_via(resolver) == [(False, "")]
+
+    def test_a_failed_mount_table_read_leaves_the_library_unjudged(self):
+        """A failed /sbin/mount gives no table to key the cache on."""
+        calls = []
+        def resolver(path, timeout=5):
+            calls.append(path)
+            return "/Volumes/photos/immich"
+        assert self._gone_via(resolver, returncode=1) == [(False, "")]
+        assert calls == []
+
+    def test_a_plain_path_still_needs_no_mount_table_read(self):
+        """The fallback is only for a direct miss; the common case stays free."""
+        cfg = {
+            "upload_mount": "/nas/immich",
+            "media_id": "x",
+            "mount_recipe": {"fstype": "nfs", "spec": "n:/v", "mountpoint": "/nas"},
+        }
+        with patch.object(
+            m.subprocess, "run", side_effect=AssertionError("must not fork")
+        ):
+            assert m.library_mount(cfg) == "/nas"
 
     def test_the_startup_gate_refuses_when_the_recorded_mount_is_gone(self, tmp_data_dir):
         """The gate may only wave a timed-out probe through on evidence that

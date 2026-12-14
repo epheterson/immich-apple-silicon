@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import logging
 import subprocess
 import venv
 from pathlib import Path
@@ -2306,14 +2307,23 @@ const fake = () => {
         used = tmp_path / "used"
         vips = tmp_path / "vips_stub.sh"
         # Each decoder takes the lowest free slot, so the highest slot ever
-        # taken is how many ran at once.
+        # taken is how many ran at once. It holds its slot until three
+        # decodes have started (or 5s pass), so a slow runner can't let one
+        # finish before the third starts; with fewer allowed, the wait times
+        # out and the assertion below still fails.
         self._stub(
             vips,
             "for i in 1 2 3 4; do\n"
             f'  if mkdir "{slots}/$i" 2>/dev/null; then s=$i; break; fi\n'
             "done\n"
             f'echo "$s" >> "{used}"\n'
-            "sleep 0.5\n"
+            "n=0\n"
+            f'while [ "$(wc -l < "{used}")" -lt 3 ] && [ $n -lt 50 ]; do\n'
+            "  sleep 0.1; n=$((n+1))\n"
+            "done\n"
+            # Hold on a little after the third starts, so a fourth that a
+            # wrong limit admits is still running alongside them.
+            "sleep 0.3\n"
             f'rmdir "{slots}/$s"\n' + self._TIFF,
         )
         files = []
@@ -4204,6 +4214,174 @@ class TestUninstallAsksBeforeItDeletes:
         assert not plist.exists(), "plist unloaded but left on disk"
 
 
+class TestUninstallKeepsImmichsOwnFiles:
+    """#212: a fresh install keeps Immich's compose file, its .env (the only
+    copy of DB_PASSWORD) and, by default, the whole upload library inside
+    ~/.immich-accelerator. Uninstall promised not to touch Immich data and
+    then removed the directory wholesale. These run the real removal on a
+    real temp tree, because a faked rmtree is exactly what hid this.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _harness(self, tmp_data_dir, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / "Library" / "LaunchAgents").mkdir(parents=True)
+        monkeypatch.setattr(m.Path, "home", staticmethod(lambda: home))
+        monkeypatch.setattr(m, "cmd_stop", lambda *a: None)
+        monkeypatch.setattr(m, "_remove_build_link", lambda *a: None)
+        monkeypatch.setattr(
+            m.subprocess, "run",
+            lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""),
+        )
+        monkeypatch.setattr("builtins.input", lambda _p: "y")
+        # cmd_uninstall removes <package>/../ml/venv on a git clone. Point it
+        # at a temp checkout so a test run never reaches the real one.
+        pkg = tmp_path / "checkout" / "immich_accelerator"
+        pkg.mkdir(parents=True)
+        monkeypatch.setattr(m, "__file__", str(pkg / "__main__.py"))
+        self.data = tmp_data_dir["data_dir"]
+        (self.data / "config.json").write_text("{}")
+        (self.data / "logs" / "worker.log").write_text("log")
+        (self.data / "pids" / "worker.pid").write_text("1")
+        (self.data / "server" / "3.4.2").mkdir(parents=True)
+
+    def _fresh_install(self, upload):
+        docker = self.data / "docker"
+        docker.mkdir()
+        (docker / "docker-compose.yml").write_text("services: {}\n")
+        (docker / ".env").write_text(f"UPLOAD_LOCATION={upload}\nDB_PASSWORD=x\n")
+        upload.mkdir(parents=True, exist_ok=True)
+        (upload / "photo.jpg").write_bytes(b"jpeg")
+
+    def _accelerator_files_gone(self):
+        for name in ("config.json", "logs", "pids", "server"):
+            assert not (self.data / name).exists(), f"{name} was left behind"
+
+    def test_default_library_and_stack_survive(self):
+        self._fresh_install(self.data / "data")
+        m.cmd_uninstall(None)
+        assert (self.data / "data" / "photo.jpg").read_bytes() == b"jpeg"
+        assert (self.data / "docker" / "docker-compose.yml").exists()
+        assert "DB_PASSWORD=x\n" in (self.data / "docker" / ".env").read_text()
+        self._accelerator_files_gone()
+
+    def test_a_nested_custom_library_inside_the_data_dir_survives(self):
+        self._fresh_install(self.data / "library" / "immich")
+        m.cmd_uninstall(None)
+        assert (self.data / "library" / "immich" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_the_default_library_survives_even_without_the_env(self):
+        (self.data / "data").mkdir()
+        (self.data / "data" / "photo.jpg").write_bytes(b"jpeg")
+        m.cmd_uninstall(None)
+        assert (self.data / "data" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_a_library_elsewhere_is_untouched_and_the_stack_is_kept(self, tmp_path):
+        self._fresh_install(tmp_path / "elsewhere")
+        m.cmd_uninstall(None)
+        assert (tmp_path / "elsewhere" / "photo.jpg").exists()
+        assert (self.data / "docker" / ".env").exists()
+        self._accelerator_files_gone()
+
+    def test_without_a_fresh_install_the_whole_dir_goes(self):
+        m.cmd_uninstall(None)
+        assert not self.data.exists()
+
+    def test_a_library_that_is_the_data_dir_itself_is_left_alone(self):
+        """Setup's data prompt takes any path, including the data dir."""
+        self._fresh_install(self.data)
+        (self.data / "library").mkdir()
+        (self.data / "library" / "a.jpg").write_bytes(b"jpeg")
+        m.cmd_uninstall(None)
+        assert (self.data / "library" / "a.jpg").exists()
+        assert (self.data / "photo.jpg").exists()
+        assert (self.data / "docker" / ".env").exists()
+
+    def test_a_failed_removal_is_not_reported_as_done(self, monkeypatch, caplog):
+        self._fresh_install(self.data / "data")
+        monkeypatch.setattr(m, "_rmtree_or_explain", lambda path, *, what: False)
+        with caplog.at_level(logging.INFO):
+            m.cmd_uninstall(None)
+        assert "Removed the accelerator's files" not in caplog.text
+
+    def test_the_prompt_names_what_it_keeps(self, caplog):
+        self._fresh_install(self.data / "data")
+        with caplog.at_level(logging.INFO):
+            m.cmd_uninstall(None)
+        assert f"keeping Immich's own files in {self.data / 'data'}" in caplog.text
+        assert f"keeping Immich's own files in {self.data / 'docker'}" in caplog.text
+
+    def test_a_library_symlink_inside_the_data_dir_keeps_link_and_target(self):
+        """The .env names the link; Immich needs it to still resolve."""
+        self._fresh_install(self.data / "library")
+        (self.data / "data").symlink_to("library")
+        env = self.data / "docker" / ".env"
+        env.write_text(f"UPLOAD_LOCATION={self.data / 'data'}\nDB_PASSWORD=x\n")
+        m.cmd_uninstall(None)
+        assert (self.data / "data").is_symlink()
+        assert (self.data / "data" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_a_relative_library_is_read_against_the_compose_dir(self):
+        """Compose resolves a relative .env path against its project dir."""
+        self._fresh_install(self.data / "media")
+        env = self.data / "docker" / ".env"
+        env.write_text("UPLOAD_LOCATION=../media\nDB_PASSWORD=x\n")
+        m.cmd_uninstall(None)
+        assert (self.data / "media" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_a_library_on_a_dead_mount_is_never_touched(self, monkeypatch):
+        """A path outside the data dir is not ours to remove, so it is not
+        stat'ed: on a dead NFS mount that would hang before the prompt."""
+        self._fresh_install(self.data / "data")
+        env = self.data / "docker" / ".env"
+        env.write_text("UPLOAD_LOCATION=/nas/gone/immich\nDB_PASSWORD=x\n")
+        real_stat, real_lstat = m.os.stat, m.os.lstat
+
+        def guard(real):
+            def call(path, *a, **k):
+                assert not str(path).startswith("/nas/"), "stat'ed the library mount"
+                return real(path, *a, **k)
+            return call
+
+        monkeypatch.setattr(m.os, "stat", guard(real_stat))
+        monkeypatch.setattr(m.os, "lstat", guard(real_lstat))
+        m.cmd_uninstall(None)
+        assert (self.data / "docker" / ".env").exists()
+
+    def test_a_symlinked_data_dir_is_not_walked(self, tmp_path, monkeypatch):
+        """Walking it would delete children of whatever it points at."""
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (target / "docker").mkdir()
+        (target / "unrelated.txt").write_text("keep me")
+        link = tmp_path / "linked-data-dir"
+        link.symlink_to(target)
+        monkeypatch.setattr(m, "DATA_DIR", link)
+        monkeypatch.setattr(m, "MANAGED_DOCKER_DIR", link / "docker")
+        m.cmd_uninstall(None)
+        assert (target / "unrelated.txt").exists()
+
+    def test_the_library_is_read_again_after_the_prompt(self, monkeypatch):
+        """A library configured while the prompt was open is kept too."""
+        self._fresh_install(self.data / "data")
+
+        def answer(_p):
+            (self.data / "late").mkdir()
+            (self.data / "late" / "photo.jpg").write_bytes(b"jpeg")
+            (self.data / "docker" / ".env").write_text(
+                f"UPLOAD_LOCATION={self.data / 'late'}\nDB_PASSWORD=x\n"
+            )
+            return "y"
+
+        monkeypatch.setattr("builtins.input", answer)
+        m.cmd_uninstall(None)
+        assert (self.data / "late" / "photo.jpg").exists()
+
+
 class TestInstallingSoftwareNeedsConsent:
     """`_ensure_homebrew` fetches a remote script and pipes it into a shell,
     and `_brew_install` installs packages. Neither had a test.
@@ -4295,3 +4473,44 @@ class TestInstallingSoftwareNeedsConsent:
         )
         assert m._brew_install("vips") is False
         assert ran == []
+
+
+class TestComposeTracksUpstream:
+    """The fresh-install template and docker/docker-compose.yml describe the
+    same stack, and both follow Immich's own docker-compose.yml. They drifted
+    apart once: the reference file was still on redis:6.2 and the old
+    pgvecto-rs image long after the template had moved on."""
+
+    REFERENCE = Path(__file__).parent.parent / "docker" / "docker-compose.yml"
+
+    @staticmethod
+    def _images(text: str) -> dict[str, str]:
+        import re
+
+        found = {}
+        for name in ("postgres", "valkey"):
+            m_ = re.search(rf"^\s*image:\s*(\S*/{name}:\S+)", text, re.M)
+            assert m_, f"no {name} image"
+            found[name] = m_.group(1)
+        return found
+
+    def test_both_files_use_the_same_backing_images(self):
+        assert self._images(_COMPOSE_TEMPLATE) == self._images(
+            self.REFERENCE.read_text()
+        )
+
+    def test_backing_images_are_pinned_by_digest_as_upstream_pins_them(self):
+        for ref in self._images(_COMPOSE_TEMPLATE).values():
+            assert "@sha256:" in ref, ref
+
+    @pytest.mark.parametrize("text_of", ["template", "reference"])
+    def test_upstream_database_and_healthcheck_settings(self, text_of):
+        text = (
+            _COMPOSE_TEMPLATE if text_of == "template" else self.REFERENCE.read_text()
+        )
+        # Postgres needs more than Docker's 64MB default /dev/shm for parallel
+        # queries; upstream sets this on the database service.
+        assert "shm_size: 128mb" in text
+        assert "redis-cli ping | grep -q PONG || exit 1" in text
+        assert text.count("disable: false") == 2, "server and database healthchecks"
+        assert "host.docker.internal:3003" in text

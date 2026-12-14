@@ -131,6 +131,8 @@ def tmp_data_dir(tmp_path, monkeypatch):
         PAUSE_FILE=pause_file,
         NOTICE_FILE=notice_file,
         LAUNCHER_MOVE_FILE=data_dir / "launcher-move.version",
+        # A fresh install's Immich stack. uninstall reads its .env (#212).
+        MANAGED_DOCKER_DIR=data_dir / "docker",
         AUTO_REQUEUE_FILE=data_dir / "auto-requeue.json",
         # The watch loop's daily re-queue asks Immich over HTTP. Never from a
         # test: None is "could not ask", which leaves Immich alone.

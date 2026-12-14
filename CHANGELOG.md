@@ -1,20 +1,35 @@
 # Changelog
 
+## 1.19.1 - 2026-12-13
+
+### Fixed
+- **`uninstall` no longer deletes Immich's files on a fresh install.** A Mac set up with `setup` and no existing Immich keeps the Immich stack's `docker-compose.yml` and `.env` (with the database password), and by default the photo library, inside `~/.immich-accelerator`. `uninstall` said Immich data was not affected and then removed that whole folder. It now keeps the compose folder, the `.env` and the library, names each one at the prompt, and removes the rest. Existing Immich installs were never affected. Thanks to @RxChi1d for the report.
+- **A library path that goes through a symlink is watched again.** With `/data` linked to a NAS share (split mode's Option B), a dropped share was never noticed or remounted. Thanks to @RxChi1d.
+- **A port written as a number in config.json no longer stops the worker.** `"db_port": 5432` instead of `"5432"` crashed the worker start and took the watcher with it. Thanks to @RxChi1d.
+- **On a single-Mac install, the self-test uses the CLIP model Immich is set to** instead of the default models, and `ml-test` names it. Thanks to @RxChi1d.
+
+### Changed
+- **New installs get Immich 3.4.2's compose settings**: healthchecks, digest-pinned Postgres and Valkey images, and `shm_size` for the database. The reference `docker/docker-compose.yml` matches it again. Thanks to @RxChi1d.
+- **The menu-bar app updates through Sparkle 2.9.5**, which hardens delta updates against a symlink attack.
+
+### Docs
+- **Same machine with a NAS library**: mount points that survive a reboot, the autofs idle timeout, and NFS settings, from @RxChi1d's notes.
+
 ## 1.19.0 - 2026-11-29
 
 ### Added
-- **The dashboard and the ML engine can listen on this Mac only.** Set `"dashboard_host"` or `"ml_host"` to `"127.0.0.1"` (or `"localhost"`) in config.json. Any unsupported value also means this Mac only, so a typo never opens a listener wider than intended. The default stays `"0.0.0.0"`, which is what lets a phone on the LAN see the dashboard and Immich in Docker reach the ML engine. Both keys survive `setup` re-runs. Thanks to @Talhamehar007.
-- **Downloaded models are checked against the digests Hugging Face publishes.** A file of the right size but the wrong contents used to be cached forever. Both engines now compare every file with the repository's own listing and fetch a mismatch again. A listing that changed upstream is read again before a file is refused, and if the listing can't be reached, the download goes ahead as before. Thanks to @Talhamehar007.
+- **Listen on this Mac only.** Set `"dashboard_host"` or `"ml_host"` to `"127.0.0.1"` in config.json. Any unsupported value also falls back to this Mac only. The default stays `"0.0.0.0"` so phones and Docker Immich can reach it. Thanks to @Talhamehar007.
+- **Model downloads are verified** against Hugging Face's published digests, and a corrupt file is fetched again instead of cached. Thanks to @Talhamehar007.
 
 ### Changed
-- **The Python ML engine runs on Python 3.13 instead of 3.11.** Homebrew deprecates python@3.11 on 2027-11-01. `brew upgrade` rebuilds the venv on python@3.13. CLIP embeddings are identical, so there is nothing to reindex.
-- **The menu-bar app picks up the macOS 26 look.** It is built with the macOS 26 SDK, so buttons use Liquid Glass and rows use the rounder Tahoe corners. On macOS 14 and 15 it looks the same as before.
-- **The formula builds the ML venv with `post_install_steps`**, replacing `post_install`, which Homebrew 7 deprecates.
+- **The Python ML engine runs on Python 3.13** (Homebrew deprecates 3.11). No reindex needed.
+- **The menu-bar app uses the macOS 26 look** (Liquid Glass). Unchanged on macOS 14 and 15.
+- **The formula uses `post_install_steps`** ahead of Homebrew 7.
 
 ### Fixed
-- **One failing cycle no longer stops the watcher.** An unexpected error in the 30-second supervisor loop used to end `watch`, and launchd restarted it straight into the same cycle. The traceback is now logged and the next cycle runs. An unreadable config.json is retried instead of exiting, and a failing housekeeping step no longer stops a crashed worker from being restarted. Thanks to @Talhamehar007.
-- **A slow Immich no longer freezes the dashboard.** The status and requeue requests ran on the event loop, so one slow call to Immich stalled every other request. Several open tabs now share one refresh. Thanks to @mmmorks.
-- **`watch` warns when the API key goes to Immich over plain HTTP to another machine.**
+- **One failing cycle no longer stops the watcher.** Errors are logged and the next cycle runs, and a failing housekeeping step no longer blocks restarting a crashed worker. Thanks to @Talhamehar007.
+- **A slow Immich no longer freezes the dashboard.** Thanks to @mmmorks.
+- **`watch` warns when the API key is sent over plain HTTP to another machine.**
 
 ## 1.18.4 - 2026-11-28
 
