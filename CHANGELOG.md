@@ -3,9 +3,17 @@
 ## 1.19.1 - 2026-12-13
 
 ### Fixed
-- **`uninstall` no longer deletes Immich's files on a fresh install.** A Mac set up with `setup` and no existing Immich keeps the Immich stack's `docker-compose.yml` and `.env` (with the database password), and by default the photo library, inside `~/.immich-accelerator`. `uninstall` said Immich data was not affected and then removed that whole folder. It now removes only the accelerator's own files and names what it keeps. Existing Immich installs were never affected. Thanks to @RxChi1d for the report (#212).
+- **`uninstall` no longer deletes Immich's files on a fresh install.** A Mac set up with `setup` and no existing Immich keeps the Immich stack's `docker-compose.yml` and `.env` (with the database password), and by default the photo library, inside `~/.immich-accelerator`. `uninstall` said Immich data was not affected and then removed that whole folder. It now removes only the accelerator's own files and names what it keeps. Existing Immich installs were never affected. Thanks to @RxChi1d for the report.
+- **A library path that goes through a symlink is watched again.** With `/data` linked to a NAS share (split mode's Option B), a dropped share was never noticed or remounted. Thanks to @RxChi1d.
 - **A port written as a number in config.json no longer stops the worker.** `"db_port": 5432` instead of `"5432"` crashed the worker start and took the watcher with it. Thanks to @RxChi1d.
+- **On a single-Mac install, `ml-test` and the self-test use the CLIP model Immich is set to**, instead of the default models. Thanks to @RxChi1d.
+
+### Changed
+- **New installs get Immich 3.4.2's compose settings**: healthchecks, digest-pinned Postgres and Valkey images, and `shm_size` for the database. The reference `docker/docker-compose.yml` matches it again. Thanks to @RxChi1d.
 - **The menu-bar app updates through Sparkle 2.9.5**, which hardens delta updates against a symlink attack.
+
+### Docs
+- **Same machine with a NAS library**: mount points that survive a reboot, the autofs idle timeout, and NFS settings, from @RxChi1d's notes.
 
 ## 1.19.0 - 2026-11-29
 
