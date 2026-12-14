@@ -9129,45 +9129,73 @@ def _immich_files_in_data_dir() -> list[Path]:
     accelerator, so uninstall must leave them where they are (#212). The
     library path is read from the .env, and DATA_DIR/data is kept even when
     the .env is gone, since nothing of ours lives there.
+
+    Paths are compared lexically. A library outside DATA_DIR is never
+    touched by uninstall, so it is never stat'ed either: on a dead NFS mount
+    that would hang before the prompt. A symlink inside DATA_DIR keeps both
+    the link (the path the .env names) and its target when that is inside
+    too. The result may contain DATA_DIR itself, if someone answered setup's
+    data prompt with it, which means remove nothing.
     """
+    root = Path(os.path.normpath(DATA_DIR))
     candidates = [MANAGED_DOCKER_DIR, DATA_DIR / "data"]
     try:
         for line in (MANAGED_DOCKER_DIR / ".env").read_text().splitlines():
             if line.startswith("UPLOAD_LOCATION="):
-                candidates.append(Path(line.split("=", 1)[1].strip()))
+                value = line.split("=", 1)[1].strip().strip("'\"")
+                if value:
+                    candidates.append(Path(value))
     except OSError:
         pass
-    root = DATA_DIR.resolve()
     keep: list[Path] = []
-    for path in candidates:
-        if not path.exists():
+
+    def add(path: Path) -> None:
+        if path.is_relative_to(root) and os.path.lexists(path) and path not in keep:
+            keep.append(path)
+
+    for candidate in candidates:
+        # Compose reads a relative path in .env against the project dir.
+        path = Path(os.path.normpath(MANAGED_DOCKER_DIR / candidate))
+        if not path.is_relative_to(root):
             continue
-        resolved = path.resolve()
-        # The library may be DATA_DIR itself, if someone answered setup's
-        # data prompt with it; root in `keep` means remove nothing.
-        if resolved.is_relative_to(root) and resolved not in keep:
-            keep.append(resolved)
+        add(path)
+        if path.is_symlink():
+            try:
+                target = Path(os.readlink(path))
+            except OSError:
+                continue
+            add(Path(os.path.normpath(path.parent / target)))
     return keep
 
 
 def _remove_data_dir_keeping(keep: list[Path]) -> None:
     """Remove DATA_DIR, or only the parts that do not hold `keep`."""
+    root = Path(os.path.normpath(DATA_DIR))
     if not keep:
         if _rmtree_or_explain(DATA_DIR, what="accelerator data"):
             log.info("Removed %s", DATA_DIR)
         return
-    if DATA_DIR.resolve() in keep:
+    manual = (
+        "The accelerator's own files are config.json, logs/, pids/ and "
+        "server/; remove those by hand if you want them gone."
+    )
+    if root in keep:
         log.warning(
             "Immich keeps its library directly in %s, so nothing there was "
-            "removed. The accelerator's own files are config.json, logs/, "
-            "pids/ and server/; remove those by hand if you want them gone.",
+            "removed. %s",
             DATA_DIR,
+            manual,
+        )
+        return
+    if DATA_DIR.is_symlink():
+        # Walking it would delete children of whatever it points at.
+        log.warning(
+            "%s is a symlink, so nothing behind it was removed. %s", DATA_DIR, manual
         )
         return
     complete = True
-    for child in sorted(DATA_DIR.iterdir()):
-        resolved = child.resolve() if not child.is_symlink() else child
-        if any(k == resolved or k.is_relative_to(resolved) for k in keep):
+    for child in sorted(root.iterdir()):
+        if any(k.is_relative_to(child) for k in keep):
             continue
         if child.is_dir() and not child.is_symlink():
             complete = _rmtree_or_explain(child, what="accelerator data") and complete
@@ -9218,6 +9246,9 @@ def cmd_uninstall(_args):
     if answer != "y":
         log.info("Cancelled.")
         return
+
+    # Read again: the .env may have changed while the prompt was open.
+    keep = _immich_files_in_data_dir() if DATA_DIR.exists() else []
 
     # Stop services
     cmd_stop(None)

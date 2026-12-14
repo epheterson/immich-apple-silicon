@@ -2321,6 +2321,9 @@ const fake = () => {
             f'while [ "$(wc -l < "{used}")" -lt 3 ] && [ $n -lt 50 ]; do\n'
             "  sleep 0.1; n=$((n+1))\n"
             "done\n"
+            # Hold on a little after the third starts, so a fourth that a
+            # wrong limit admits is still running alongside them.
+            "sleep 0.3\n"
             f'rmdir "{slots}/$s"\n' + self._TIFF,
         )
         files = []
@@ -4231,6 +4234,11 @@ class TestUninstallKeepsImmichsOwnFiles:
             lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""),
         )
         monkeypatch.setattr("builtins.input", lambda _p: "y")
+        # cmd_uninstall removes <package>/../ml/venv on a git clone. Point it
+        # at a temp checkout so a test run never reaches the real one.
+        pkg = tmp_path / "checkout" / "immich_accelerator"
+        pkg.mkdir(parents=True)
+        monkeypatch.setattr(m, "__file__", str(pkg / "__main__.py"))
         self.data = tmp_data_dir["data_dir"]
         (self.data / "config.json").write_text("{}")
         (self.data / "logs" / "worker.log").write_text("log")
@@ -4254,7 +4262,7 @@ class TestUninstallKeepsImmichsOwnFiles:
         m.cmd_uninstall(None)
         assert (self.data / "data" / "photo.jpg").read_bytes() == b"jpeg"
         assert (self.data / "docker" / "docker-compose.yml").exists()
-        assert "DB_PASSWORD" in (self.data / "docker" / ".env").read_text()
+        assert "DB_PASSWORD=x\n" in (self.data / "docker" / ".env").read_text()
         self._accelerator_files_gone()
 
     def test_a_nested_custom_library_inside_the_data_dir_survives(self):
@@ -4302,8 +4310,76 @@ class TestUninstallKeepsImmichsOwnFiles:
         self._fresh_install(self.data / "data")
         with caplog.at_level(logging.INFO):
             m.cmd_uninstall(None)
-        assert f"keeping Immich's own files in {(self.data / 'data').resolve()}" in caplog.text
-        assert f"keeping Immich's own files in {(self.data / 'docker').resolve()}" in caplog.text
+        assert f"keeping Immich's own files in {self.data / 'data'}" in caplog.text
+        assert f"keeping Immich's own files in {self.data / 'docker'}" in caplog.text
+
+    def test_a_library_symlink_inside_the_data_dir_keeps_link_and_target(self):
+        """The .env names the link; Immich needs it to still resolve."""
+        self._fresh_install(self.data / "library")
+        (self.data / "data").symlink_to("library")
+        env = self.data / "docker" / ".env"
+        env.write_text(f"UPLOAD_LOCATION={self.data / 'data'}\nDB_PASSWORD=x\n")
+        m.cmd_uninstall(None)
+        assert (self.data / "data").is_symlink()
+        assert (self.data / "data" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_a_relative_library_is_read_against_the_compose_dir(self):
+        """Compose resolves a relative .env path against its project dir."""
+        self._fresh_install(self.data / "media")
+        env = self.data / "docker" / ".env"
+        env.write_text("UPLOAD_LOCATION=../media\nDB_PASSWORD=x\n")
+        m.cmd_uninstall(None)
+        assert (self.data / "media" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_a_library_on_a_dead_mount_is_never_touched(self, monkeypatch):
+        """A path outside the data dir is not ours to remove, so it is not
+        stat'ed: on a dead NFS mount that would hang before the prompt."""
+        self._fresh_install(self.data / "data")
+        env = self.data / "docker" / ".env"
+        env.write_text("UPLOAD_LOCATION=/nas/gone/immich\nDB_PASSWORD=x\n")
+        real_stat, real_lstat = m.os.stat, m.os.lstat
+
+        def guard(real):
+            def call(path, *a, **k):
+                assert not str(path).startswith("/nas/"), "stat'ed the library mount"
+                return real(path, *a, **k)
+            return call
+
+        monkeypatch.setattr(m.os, "stat", guard(real_stat))
+        monkeypatch.setattr(m.os, "lstat", guard(real_lstat))
+        m.cmd_uninstall(None)
+        assert (self.data / "docker" / ".env").exists()
+
+    def test_a_symlinked_data_dir_is_not_walked(self, tmp_path, monkeypatch):
+        """Walking it would delete children of whatever it points at."""
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (target / "docker").mkdir()
+        (target / "unrelated.txt").write_text("keep me")
+        link = tmp_path / "linked-data-dir"
+        link.symlink_to(target)
+        monkeypatch.setattr(m, "DATA_DIR", link)
+        monkeypatch.setattr(m, "MANAGED_DOCKER_DIR", link / "docker")
+        m.cmd_uninstall(None)
+        assert (target / "unrelated.txt").exists()
+
+    def test_the_library_is_read_again_after_the_prompt(self, monkeypatch):
+        """A library configured while the prompt was open is kept too."""
+        self._fresh_install(self.data / "data")
+
+        def answer(_p):
+            (self.data / "late").mkdir()
+            (self.data / "late" / "photo.jpg").write_bytes(b"jpeg")
+            (self.data / "docker" / ".env").write_text(
+                f"UPLOAD_LOCATION={self.data / 'late'}\nDB_PASSWORD=x\n"
+            )
+            return "y"
+
+        monkeypatch.setattr("builtins.input", answer)
+        m.cmd_uninstall(None)
+        assert (self.data / "late" / "photo.jpg").exists()
 
 
 class TestInstallingSoftwareNeedsConsent:
