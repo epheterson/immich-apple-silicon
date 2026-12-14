@@ -9143,7 +9143,9 @@ def _immich_files_in_data_dir() -> list[Path]:
         if not path.exists():
             continue
         resolved = path.resolve()
-        if resolved != root and resolved.is_relative_to(root) and resolved not in keep:
+        # The library may be DATA_DIR itself, if someone answered setup's
+        # data prompt with it; root in `keep` means remove nothing.
+        if resolved.is_relative_to(root) and resolved not in keep:
             keep.append(resolved)
     return keep
 
@@ -9153,6 +9155,14 @@ def _remove_data_dir_keeping(keep: list[Path]) -> None:
     if not keep:
         if _rmtree_or_explain(DATA_DIR, what="accelerator data"):
             log.info("Removed %s", DATA_DIR)
+        return
+    if DATA_DIR.resolve() in keep:
+        log.warning(
+            "Immich keeps its library directly in %s, so nothing there was "
+            "removed. The accelerator's own files are config.json, logs/, "
+            "pids/ and server/; remove those by hand if you want them gone.",
+            DATA_DIR,
+        )
         return
     complete = True
     for child in sorted(DATA_DIR.iterdir()):

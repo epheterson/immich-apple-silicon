@@ -4281,6 +4281,16 @@ class TestUninstallKeepsImmichsOwnFiles:
         m.cmd_uninstall(None)
         assert not self.data.exists()
 
+    def test_a_library_that_is_the_data_dir_itself_is_left_alone(self):
+        """Setup's data prompt takes any path, including the data dir."""
+        self._fresh_install(self.data)
+        (self.data / "library").mkdir()
+        (self.data / "library" / "a.jpg").write_bytes(b"jpeg")
+        m.cmd_uninstall(None)
+        assert (self.data / "library" / "a.jpg").exists()
+        assert (self.data / "photo.jpg").exists()
+        assert (self.data / "docker" / ".env").exists()
+
     def test_a_failed_removal_is_not_reported_as_done(self, monkeypatch, caplog):
         self._fresh_install(self.data / "data")
         monkeypatch.setattr(m, "_rmtree_or_explain", lambda path, *, what: False)
