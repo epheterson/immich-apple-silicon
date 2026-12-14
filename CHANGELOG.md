@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.19.1 - 2026-12-13
+
+### Fixed
+- **`uninstall` no longer deletes Immich's files on a fresh install.** A Mac set up with `setup` and no existing Immich keeps the Immich stack's `docker-compose.yml` and `.env` (with the database password), and by default the photo library, inside `~/.immich-accelerator`. `uninstall` said Immich data was not affected and then removed that whole folder. It now removes only the accelerator's own files and names what it keeps. Existing Immich installs were never affected. Thanks to @RxChi1d for the report (#212).
+- **A port written as a number in config.json no longer stops the worker.** `"db_port": 5432` instead of `"5432"` crashed the worker start and took the watcher with it. Thanks to @RxChi1d.
+- **The menu-bar app updates through Sparkle 2.9.5**, which hardens delta updates against a symlink attack.
+
 ## 1.19.0 - 2026-11-29
 
 ### Added
