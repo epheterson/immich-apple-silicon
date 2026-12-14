@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import logging
 import subprocess
 import venv
 from pathlib import Path
@@ -4208,6 +4209,84 @@ class TestUninstallAsksBeforeItDeletes:
             "launchd supervising a job whose definition is gone"
         )
         assert not plist.exists(), "plist unloaded but left on disk"
+
+
+class TestUninstallKeepsImmichsOwnFiles:
+    """#212: a fresh install keeps Immich's compose file, its .env (the only
+    copy of DB_PASSWORD) and, by default, the whole upload library inside
+    ~/.immich-accelerator. Uninstall promised not to touch Immich data and
+    then removed the directory wholesale. These run the real removal on a
+    real temp tree, because a faked rmtree is exactly what hid this.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _harness(self, tmp_data_dir, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        (home / "Library" / "LaunchAgents").mkdir(parents=True)
+        monkeypatch.setattr(m.Path, "home", staticmethod(lambda: home))
+        monkeypatch.setattr(m, "cmd_stop", lambda *a: None)
+        monkeypatch.setattr(m, "_remove_build_link", lambda *a: None)
+        monkeypatch.setattr(
+            m.subprocess, "run",
+            lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""),
+        )
+        monkeypatch.setattr("builtins.input", lambda _p: "y")
+        self.data = tmp_data_dir["data_dir"]
+        (self.data / "config.json").write_text("{}")
+        (self.data / "logs" / "worker.log").write_text("log")
+        (self.data / "pids" / "worker.pid").write_text("1")
+        (self.data / "server" / "3.4.2").mkdir(parents=True)
+
+    def _fresh_install(self, upload):
+        docker = self.data / "docker"
+        docker.mkdir()
+        (docker / "docker-compose.yml").write_text("services: {}\n")
+        (docker / ".env").write_text(f"UPLOAD_LOCATION={upload}\nDB_PASSWORD=x\n")
+        upload.mkdir(parents=True, exist_ok=True)
+        (upload / "photo.jpg").write_bytes(b"jpeg")
+
+    def _accelerator_files_gone(self):
+        for name in ("config.json", "logs", "pids", "server"):
+            assert not (self.data / name).exists(), f"{name} was left behind"
+
+    def test_default_library_and_stack_survive(self):
+        self._fresh_install(self.data / "data")
+        m.cmd_uninstall(None)
+        assert (self.data / "data" / "photo.jpg").read_bytes() == b"jpeg"
+        assert (self.data / "docker" / "docker-compose.yml").exists()
+        assert "DB_PASSWORD" in (self.data / "docker" / ".env").read_text()
+        self._accelerator_files_gone()
+
+    def test_a_nested_custom_library_inside_the_data_dir_survives(self):
+        self._fresh_install(self.data / "library" / "immich")
+        m.cmd_uninstall(None)
+        assert (self.data / "library" / "immich" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_the_default_library_survives_even_without_the_env(self):
+        (self.data / "data").mkdir()
+        (self.data / "data" / "photo.jpg").write_bytes(b"jpeg")
+        m.cmd_uninstall(None)
+        assert (self.data / "data" / "photo.jpg").exists()
+        self._accelerator_files_gone()
+
+    def test_a_library_elsewhere_is_untouched_and_the_stack_is_kept(self, tmp_path):
+        self._fresh_install(tmp_path / "elsewhere")
+        m.cmd_uninstall(None)
+        assert (tmp_path / "elsewhere" / "photo.jpg").exists()
+        assert (self.data / "docker" / ".env").exists()
+        self._accelerator_files_gone()
+
+    def test_without_a_fresh_install_the_whole_dir_goes(self):
+        m.cmd_uninstall(None)
+        assert not self.data.exists()
+
+    def test_the_prompt_names_what_it_keeps(self, caplog):
+        self._fresh_install(self.data / "data")
+        with caplog.at_level(logging.INFO):
+            m.cmd_uninstall(None)
+        assert f"keeping Immich's own files in {(self.data / 'data').resolve()}" in caplog.text
+        assert f"keeping Immich's own files in {(self.data / 'docker').resolve()}" in caplog.text
 
 
 class TestInstallingSoftwareNeedsConsent:

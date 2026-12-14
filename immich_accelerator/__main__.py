@@ -9080,11 +9080,57 @@ def cmd_ml_test(_args):
 # --- Main ---
 
 
+def _immich_files_in_data_dir() -> list[Path]:
+    """Immich's own files that a fresh install put inside DATA_DIR.
+
+    `setup` with no existing Immich writes the stack's docker-compose.yml and
+    .env (the only copy of DB_PASSWORD) to MANAGED_DOCKER_DIR, and offers
+    DATA_DIR/data as the upload library. Those belong to Immich, not to the
+    accelerator, so uninstall must leave them where they are (#212). The
+    library path is read from the .env, and DATA_DIR/data is kept even when
+    the .env is gone, since nothing of ours lives there.
+    """
+    candidates = [MANAGED_DOCKER_DIR, DATA_DIR / "data"]
+    try:
+        for line in (MANAGED_DOCKER_DIR / ".env").read_text().splitlines():
+            if line.startswith("UPLOAD_LOCATION="):
+                candidates.append(Path(line.split("=", 1)[1].strip()))
+    except OSError:
+        pass
+    root = DATA_DIR.resolve()
+    keep: list[Path] = []
+    for path in candidates:
+        if not path.exists():
+            continue
+        resolved = path.resolve()
+        if resolved != root and resolved.is_relative_to(root) and resolved not in keep:
+            keep.append(resolved)
+    return keep
+
+
+def _remove_data_dir_keeping(keep: list[Path]) -> None:
+    """Remove DATA_DIR, or only the parts that do not hold `keep`."""
+    if not keep:
+        if _rmtree_or_explain(DATA_DIR, what="accelerator data"):
+            log.info("Removed %s", DATA_DIR)
+        return
+    for child in sorted(DATA_DIR.iterdir()):
+        resolved = child.resolve() if not child.is_symlink() else child
+        if any(k == resolved or k.is_relative_to(resolved) for k in keep):
+            continue
+        if child.is_dir() and not child.is_symlink():
+            _rmtree_or_explain(child, what="accelerator data")
+        else:
+            child.unlink(missing_ok=True)
+    log.info("Removed the accelerator's files from %s", DATA_DIR)
+
+
 def cmd_uninstall(_args):
     """Remove services, data, and launchd config."""
     plist = Path.home() / "Library" / "LaunchAgents" / "com.immich.accelerator.plist"
     is_brew_install = "/Cellar/immich-accelerator/" in str(Path(__file__).resolve())
     ml_venv = Path(__file__).parent.parent / "ml" / "venv"
+    keep = _immich_files_in_data_dir() if DATA_DIR.exists() else []
 
     log.info("")
     log.info("This will remove:")
@@ -9092,6 +9138,8 @@ def cmd_uninstall(_args):
     if plist.exists():
         log.info("  - Launchd service (auto-start on login)")
     log.info("  - Accelerator data (~/.immich-accelerator)")
+    for path in keep:
+        log.info("    keeping Immich's own files in %s", path)
     if ml_venv.exists() and not is_brew_install:
         log.info("  - ML venv (./ml/venv)")
     if is_brew_install:
@@ -9147,8 +9195,7 @@ def cmd_uninstall(_args):
     # may have left root-owned files here; if so we stop and explain rather
     # than force-deleting (see _rmtree_or_explain).
     if DATA_DIR.exists():
-        if _rmtree_or_explain(DATA_DIR, what="accelerator data"):
-            log.info("Removed %s", DATA_DIR)
+        _remove_data_dir_keeping(keep)
 
     # Remove ML venv — but only for direct clones. Deleting brew's
     # Cellar-owned venv would break the currently-running python and
@@ -9159,8 +9206,11 @@ def cmd_uninstall(_args):
 
     log.info("")
     log.info("Uninstalled. To restore Immich to stock:")
+    compose = MANAGED_DOCKER_DIR / "docker-compose.yml"
+    where = f" in {compose}" if compose.exists() else ""
     log.info(
-        "  Remove IMMICH_WORKERS_INCLUDE and port mappings from docker-compose.yml"
+        "  Remove IMMICH_WORKERS_INCLUDE and port mappings from docker-compose.yml%s",
+        where,
     )
     log.info("  docker compose up -d")
 
