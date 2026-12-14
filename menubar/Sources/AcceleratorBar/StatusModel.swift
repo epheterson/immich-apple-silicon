@@ -288,6 +288,32 @@ final class StatusModel: ObservableObject {
     /// polling it in the background is a real cost to the user's Immich
     /// server, not just to us.
     var wantsQueueDetail = false
+    /// Whether the queue rows on screen came from this opening of the panel.
+    /// Asking only once the panel opened made the rows land a second or two
+    /// after it did, growing the panel under the pointer. Now the last known
+    /// rows show at once, dimmed, and come up to full strength when this
+    /// opening's answer lands.
+    @Published var queuesFresh = false
+    /// Background asks happen only at launch and when Immich's jobs go idle,
+    /// so the rows a closed panel keeps are the final state of the last run
+    /// rather than a mid-run snapshot. Never on a timer: each ask is a
+    /// seconds-long aggregate on the user's Immich database.
+    private var askedQueuesSinceLaunch = false
+    private var wasBusy = false
+
+    /// Whether this pass should ask for queue detail. Pure, so it is testable.
+    nonisolated static func shouldFetchQueues(
+        panelOpen: Bool, askedSinceLaunch: Bool, wasBusy: Bool, busy: Bool
+    ) -> Bool {
+        panelOpen || !askedSinceLaunch || (wasBusy && !busy)
+    }
+
+    /// The panel opened or closed. Opening marks the rows on screen as stale
+    /// until this opening's own answer arrives.
+    func setPanelOpen(_ open: Bool) {
+        wantsQueueDetail = open
+        if open { queuesFresh = false }
+    }
 
     init() {
         // Background cadence from launch so the menu-bar icon is accurate before
@@ -344,21 +370,28 @@ final class StatusModel: ObservableObject {
         async let healthy = p.mlEnabled ? Self.ping(port: p.mlPort) : false
         async let jobs = Self.jobCounts(base: p.immichURL, apiKey: p.apiKey)
         async let reachable = Self.serverReachable(base: p.immichURL)
-        // Only while the panel is open. /api/status is the most expensive
-        // thing this app can ask for: a full aggregate over Immich's asset
-        // table through a spawned psql (measured ~1.4s cold on a 174k-asset
-        // library) plus a jobs API call, behind a cache shorter than our
-        // background poll, so every background poll would miss. Merely having
-        // the menu bar running would put a seconds-long query on the user's
-        // Immich database every 15 seconds forever, to compute rows nobody is
+        // Every pass while the panel is open; closed, only as often as
+        // shouldFetchQueues allows. /api/status is the most expensive thing
+        // this app can ask for: a full aggregate over Immich's asset table
+        // through a spawned psql (measured ~1.4s cold on a 174k-asset library)
+        // plus a jobs API call, behind a cache shorter than our background
+        // poll. Asking on every 15s background poll would put that query on
+        // the user's Immich database forever, to compute rows nobody is
         // looking at.
         //
-        // Closed: nil, meaning "did not ask", so the last values survive and
-        // are on screen the instant the panel opens. No dashboard: [], because
+        // Not asked: nil, meaning "did not ask", so the last values survive
+        // and are on screen the instant the panel opens. No dashboard: [], because
         // "nowhere to ask" really is no queue data, and keeping rows from
         // before it was switched off would show numbers nothing refreshes.
+        let busyNow = snap.jobsActive + snap.jobsWaiting > 0
+        let panelOpen = wantsQueueDetail
+        let askQueues = Self.shouldFetchQueues(
+            panelOpen: panelOpen, askedSinceLaunch: askedQueuesSinceLaunch,
+            wasBusy: wasBusy, busy: busyNow)
+        wasBusy = busyNow
+        if askQueues && p.dashboardUp { askedQueuesSinceLaunch = true }
         async let queues: [QueueProgress]? = !p.dashboardUp ? []
-            : (wantsQueueDetail ? Self.queueProgress(port: p.dashboardPort) : nil)
+            : (askQueues ? Self.queueProgress(port: p.dashboardPort) : nil)
         async let fetching = p.mlUp ? Self.downloadProgress(port: p.mlPort) : nil
         s.externalDomain = await domain
         s.mlHealthy = await healthy
@@ -375,13 +408,17 @@ final class StatusModel: ObservableObject {
         // nil means the dashboard did not answer in time. Keep what we last
         // knew: a slow poll is not news, and dropping the rows for one cycle
         // resizes the panel under the user's pointer.
-        s.queues = (await queues) ?? snap.queues
+        let answered = await queues
+        s.queues = answered ?? snap.queues
 
         // A pass that started later has already published: its snapshot is
         // newer than ours by construction, so leave it alone.
         guard ticket > publishedTicket else { return }
         publishedTicket = ticket
         snap = s
+        // Fresh only if the panel was open when this pass asked and is still
+        // open now: an answer to a background ask is not this opening's.
+        if panelOpen && wantsQueueDetail && answered != nil { queuesFresh = true }
     }
 
     // Whether a component is switched on. Mirrors __main__._component_enabled:

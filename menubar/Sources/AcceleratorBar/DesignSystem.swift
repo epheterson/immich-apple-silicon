@@ -59,9 +59,9 @@ enum Metrics {
     /// they start and end where the text does instead of floating.
     static let gutter: CGFloat = 14
 
-    /// Vertical padding inside a tappable row. Below ~5 the rows read as a
-    /// wall of text; above ~8 the panel gets tall enough to need scrolling.
-    static let rowPadV: CGFloat = 6
+    /// Vertical padding inside a tappable row. 6 made the panel read as
+    /// large next to the system's own menus; below ~4 the rows run together.
+    static let rowPadV: CGFloat = 4
     /// Tahoe rounds everything more and nests corners concentrically, so a
     /// 6pt row inside its 16pt-cornered glass panel reads as a leftover from
     /// the previous design. 10 matches the system's own menu highlight there.
