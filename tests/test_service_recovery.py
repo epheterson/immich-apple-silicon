@@ -760,12 +760,14 @@ class TestOnlyTheLibrarysOwnMountMaySpeakForIt:
     # The share has dropped: the table no longer lists it.
     TABLE_WITHOUT_SHARE = "/dev/disk2s4s1 on / (apfs, sealed, local, read-only)\n"
 
-    def _gone_via(self, resolver, mounted=False, cycles=1):
+    def _gone_via(self, resolver, mounted=False, cycles=1, returncode=0):
         m._RESOLVED_FOR_TABLE = None
         with patch.object(
             m.subprocess,
             "run",
-            return_value=MagicMock(stdout=self.TABLE_WITHOUT_SHARE, returncode=0),
+            return_value=MagicMock(
+                stdout=self.TABLE_WITHOUT_SHARE, returncode=returncode
+            ),
         ), patch.object(m, "_resolve_offthread", side_effect=resolver), patch.object(
             m, "is_mounted", return_value=mounted
         ):
@@ -800,6 +802,15 @@ class TestOnlyTheLibrarysOwnMountMaySpeakForIt:
         def resolver(path, timeout=5):
             return None
         assert self._gone_via(resolver) == [(False, "")]
+
+    def test_a_failed_mount_table_read_leaves_the_library_unjudged(self):
+        """A failed /sbin/mount gives no table to key the cache on."""
+        calls = []
+        def resolver(path, timeout=5):
+            calls.append(path)
+            return "/Volumes/photos/immich"
+        assert self._gone_via(resolver, returncode=1) == [(False, "")]
+        assert calls == []
 
     def test_a_plain_path_still_needs_no_mount_table_read(self):
         """The fallback is only for a direct miss; the common case stays free."""
