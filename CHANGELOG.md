@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.19.2 - 2026-12-14
+
+### Changed
+- **The menu-bar panel opens with its queue rows already in place.** They used to appear a second or two after the panel opened, growing it under the pointer. The last known numbers now show dimmed right away and come up to full strength when fresh ones arrive. The rows also moved under Worker, whose progress they are, the panel is a little tighter, and the footer's Open Dashboard is gone because the Dashboard row is the link.
+
+### Fixed
+- **The dashboard no longer shows a finished queue as "finishing".** A rounding bug held a drained queue's rate at 1/min forever, with "0m left" beside it. Thanks to @truffshuff.
+- **Python ML engine:** these apply when the Python engine runs instead of the native one. Thanks to @mmmorks for all three.
+  - **A busy engine no longer gives up on requests mid-inference.** The request timeout now covers only the wait for a free slot. Work that has started runs to completion, instead of leaving a thread running with nobody waiting for it, which under load made later requests time out too.
+  - **CLIP, faces and text in one request no longer wait for each other's threads.**
+  - **Idle models are unloaded when macOS reports memory pressure.** The free-memory figure it used before stays high on a Mac that swaps, so an idle model could hold gigabytes for weeks.
+
 ## 1.19.1 - 2026-12-13
 
 ### Fixed

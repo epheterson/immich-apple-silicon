@@ -23,13 +23,13 @@ struct MenuView: View {
         .onAppear {
             // Order matters: ask for queue detail before the poll starts, or
             // the first pass skips it and the rows arrive a cycle late.
-            model.wantsQueueDetail = true
+            model.setPanelOpen(true)
             model.startPolling(interval: 3)
             syncQueueRows(model.snap.queues)
         }
         .onChange(of: model.snap.queues) { _, new in syncQueueRows(new) }
         .onDisappear {
-            model.wantsQueueDetail = false
+            model.setPanelOpen(false)
             model.startPolling(interval: 15)
             // Re-decide on the next opening, so a queue that finished while the
             // panel was shut stops taking up a row.
@@ -91,7 +91,7 @@ struct MenuView: View {
             StatusDot(state: model.snap.overall)
         }
         .panelGutter()
-        .padding(.vertical, Metrics.lg)
+        .padding(.vertical, Metrics.md)
     }
 
     private var subtitle: String {
@@ -116,6 +116,23 @@ struct MenuView: View {
                     icon: "gearshape.2.fill", name: "Worker",
                     detail: workerDetail, ok: model.snap.workerUp)
             }
+            // Per-queue progress, when the dashboard is serving it. Only the
+            // queues with work left: five bars pinned at 100% is furniture, and
+            // the interesting question is always what is still outstanding.
+            if model.snap.workerEnabled && !queueRows.isEmpty {
+                VStack(spacing: Metrics.sm) {
+                    ForEach(queueRows) { q in QueueRow(queue: q) }
+                }
+                // Last known numbers until this opening's answer lands, then
+                // full strength: a quiet change instead of rows popping in.
+                .opacity(model.queuesFresh ? 1 : 0.45)
+                .animation(.easeOut(duration: 0.25), value: model.queuesFresh)
+                .help(model.queuesFresh ? "" : "Updating…")
+                .padding(.leading, Metrics.iconColumn + Metrics.md)
+                .padding(.trailing, Metrics.rowPadV)
+                .padding(.top, Metrics.xs)
+                .padding(.bottom, Metrics.sm)
+            }
             if model.snap.mlEnabled {
                 // The engine (NATIVE / PYTHON) used to ride here as a badge.
                 // It is a setting, not a status: it changes when you change it
@@ -128,26 +145,14 @@ struct MenuView: View {
                     .onTapGesture { runMLTest() }
                     .help("Click to run an ML self-test")
             }
-            // Per-queue progress, when the dashboard is serving it. Only the
-            // queues with work left: five bars pinned at 100% is furniture, and
-            // the interesting question is always what is still outstanding.
-            if model.snap.workerEnabled && !queueRows.isEmpty {
-                VStack(spacing: Metrics.sm) {
-                    ForEach(queueRows) { q in QueueRow(queue: q) }
-                }
-                .padding(.leading, Metrics.iconColumn + Metrics.md)
-                .padding(.trailing, Metrics.rowPadV)
-                .padding(.top, Metrics.xs)
-                .padding(.bottom, Metrics.sm)
-            }
             if model.snap.dashboardEnabled {
                 StatusRow(
                     icon: "gauge.with.dots.needle.50percent", name: "Dashboard",
                     detail: model.snap.dashboardUp ? "localhost:\(model.snap.dashboardPort)" : "Not running",
                     ok: model.snap.dashboardUp)
-                    // The row names a URL, so clicking it should go there. The
-                    // footer link stays for discoverability; this is for the
-                    // people who point at the thing they want.
+                    // The row names a URL, so clicking it goes there. It is the
+                    // only dashboard link: a second one in the footer made the
+                    // panel longer to say the same thing.
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard model.snap.dashboardUp else { return }
@@ -236,14 +241,6 @@ struct MenuView: View {
             LinkRow(icon: "photo.on.rectangle.angled", title: "Open Immich") {
                 Actions.openImmich(model.snap.openImmichURL)
             }
-            // Only offer this when the dashboard is actually up: if the port is
-            // held by something else (a container proxy, say), opening it would
-            // navigate to that other app instead.
-            if model.snap.dashboardUp {
-                LinkRow(icon: "gauge.with.dots.needle.50percent", title: "Open Dashboard") {
-                    Actions.openDashboard(port: model.snap.dashboardPort)
-                }
-            }
             LinkRow(icon: "doc.text.magnifyingglass", title: "Open Logs") {
                 Actions.openLogs()
             }
@@ -272,8 +269,9 @@ struct MenuView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
             }
-            .padding(.horizontal, Metrics.md)
-            .padding(.vertical, Metrics.rowPadV)
+            // Same insets as LinkRow, so its label lines up with theirs.
+            .padding(.horizontal, Metrics.rowPadV)
+            .padding(.vertical, Metrics.sm)
             .onChange(of: launchAtLogin) { _, on in LaunchAtLogin.set(on) }
             LinkRow(icon: "power", title: "Quit") { NSApp.terminate(nil) }
         }
@@ -420,7 +418,7 @@ struct ActionButton: View {
                 .font(.callout)
                 .frame(maxWidth: .infinity)
         }
-        .controlSize(.regular)
+        .controlSize(.small)
         .systemButtonStyle(prominent: prominent, before: .bordered)
         // Before Tahoe a prominent action was a bordered button in the accent
         // tint; glassProminent carries the accent itself.
