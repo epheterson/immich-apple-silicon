@@ -61,7 +61,7 @@ def no_real_machine_reads(monkeypatch):
     failures, unrelated" in their pull requests, and a suite that is red for
     everyone who runs the product teaches everyone to ignore red.
 
-    Five routes in, all closed here. read_pid("worker") falls back to a global
+    Six routes in, all closed here. read_pid("worker") falls back to a global
     process scan and adopts a live production worker, so "no pid file" tests
     found one anyway. _ml_ping opens a real HTTP connection to localhost:3003
     and the real ML service answers, so "ML is down, restart it" tests saw it
@@ -83,6 +83,11 @@ def no_real_machine_reads(monkeypatch):
     monkeypatch.setattr(m, "_ml_ping", lambda *a, **k: False)
     monkeypatch.setattr(m, "ml_port_state", lambda *a, **k: m.PORT_FREE)
     monkeypatch.setattr(m, "port_in_use", lambda *a, **k: False)
+    # The watch loops compare the checkout's VERSION with the installed brew
+    # formula's, and on a release branch they differ, so the loop concluded
+    # "upgraded on disk", ran the real cmd_stop and returned before the step
+    # the test was checking.
+    monkeypatch.setattr(m, "_upgraded_on_disk", lambda: False)
     # cmd_watch claims the supervisor role by setting this and never clears it,
     # because a process runs one command. A test process runs hundreds, so a
     # test that drives cmd_watch would otherwise leave every later test
