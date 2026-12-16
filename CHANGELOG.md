@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.3 - 2026-12-16
+
+### Fixed
+- **A failed or interrupted Immich server update no longer breaks the running version.** The new server and build data are prepared alongside the working ones and swapped in only once complete. A download whose connection drops is retried, a layer that can't be fetched fails the update instead of leaving build data without its geodata, and an update and a start at the same moment no longer delete each other's files. Thanks to @shanegrogan for the report and for pointing at the right code (#220).
+
 ## 1.19.2 - 2026-12-14
 
 ### Changed
