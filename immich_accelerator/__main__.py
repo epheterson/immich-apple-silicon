@@ -1537,6 +1537,54 @@ def _preflight_env_health(config: dict) -> bool:
 # --- Server management ---
 
 
+NATIVE_CORE_NODE = "native-core.darwin-arm64.node"
+
+
+def _native_core_dir(server_dir: Path) -> Path:
+    return Path(server_dir) / "node_modules" / "@immich" / "native-core"
+
+
+def _uses_native_core(server_dir: Path | str) -> bool:
+    """Immich 4.0 replaced Sharp with @immich/native-core, its own Rust addon."""
+    return _native_core_dir(Path(server_dir)).is_dir()
+
+
+def _native_core_binary() -> Path | None:
+    """Our macOS build of @immich/native-core.
+
+    The image ships only Linux builds and Immich publishes none for macOS, so
+    the release builds one (scripts/build-native-core.sh) and the formula
+    installs it. IMMICH_ACCELERATOR_NATIVE_CORE points at one for CI and dev.
+    """
+    override = os.environ.get("IMMICH_ACCELERATOR_NATIVE_CORE")
+    candidates = [Path(override)] if override else []
+    candidates.append(_opt_dir() / "libexec" / "native-core" / NATIVE_CORE_NODE)
+    return next((p for p in candidates if p.is_file()), None)
+
+
+def _install_native_core(server_dir: Path) -> None:
+    binary = _native_core_binary()
+    if binary is None:
+        raise RuntimeError(
+            "This Immich version needs the accelerator's macOS build of "
+            "@immich/native-core, and it is not installed. "
+            "brew upgrade immich-accelerator"
+        )
+    dest = _native_core_dir(server_dir) / "dist" / NATIVE_CORE_NODE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, dest)
+    log.info("  Installed the macOS build of @immich/native-core")
+
+
+def _prepare_image_library(server_dir: Path) -> None:
+    """Give the extracted server a macOS image library: Sharp up to Immich 3,
+    @immich/native-core from 4.0."""
+    if _uses_native_core(server_dir):
+        _install_native_core(server_dir)
+    else:
+        _rebuild_sharp(server_dir)
+
+
 def _rebuild_sharp(server_dir: Path) -> None:
     """Install Sharp's pre-built darwin-arm64 binary.
 
@@ -1638,18 +1686,28 @@ def _verify_sharp_loads(server_dir: str, node: str) -> tuple[bool, str]:
     worker crash mid-Nest-bootstrap 10+ seconds in with a stack
     trace that looks like an Immich bug.
     """
+    if _uses_native_core(server_dir):
+        # Immich 4.0+: no Sharp. Load the addon Immich imports instead; a
+        # missing or mismatched macOS build fails here, not mid-bootstrap.
+        script = [
+            node, "--input-type=module", "-e",
+            "const m = await import('@immich/native-core');"
+            "console.log('sharp-ok', m.vipsVersion())",
+        ]
+    else:
+        # Loading is not enough: without the native darwin binary Sharp
+        # falls back to WebAssembly, which works but is about 3x slower.
+        script = [
+            node, "-e",
+            "const s = require('sharp');"
+            "if (s.versions.emscripten) {"
+            f" console.error('{SHARP_WASM_MARKER}, not the native macOS build');"
+            " process.exit(3); }"
+            "console.log('sharp-ok')",
+        ]
     try:
         result = subprocess.run(
-            # Loading is not enough: without the native darwin binary Sharp
-            # falls back to WebAssembly, which works but is about 3x slower.
-            [
-                node, "-e",
-                "const s = require('sharp');"
-                "if (s.versions.emscripten) {"
-                f" console.error('{SHARP_WASM_MARKER}, not the native macOS build');"
-                " process.exit(3); }"
-                "console.log('sharp-ok')",
-            ],
+            script,
             cwd=server_dir,
             capture_output=True,
             text=True,
@@ -2271,7 +2329,7 @@ def _download_immich_server(version: str) -> Path:
         if not (staging / "dist" / "main.js").exists():
             raise RuntimeError("Downloaded server is missing dist/main.js")
 
-        _rebuild_sharp(staging)
+        _prepare_image_library(staging)
 
         _require_complete_build_data(build_data, bare_version)
         # Move to final location
@@ -2358,7 +2416,7 @@ def _extract_immich_server(docker: str, container: str, version: str) -> Path:
                 f"Could not extract build data: {result.stderr.strip()}"
             )
 
-        _rebuild_sharp(staging)
+        _prepare_image_library(staging)
 
         _require_complete_build_data(build_data, bare_version)
         # Move to final location
@@ -4743,7 +4801,7 @@ def _import_server_locked(source: str, version: str) -> Path:
             f"Unsupported format: {source_path}. Use a directory or .tar.gz"
         )
 
-    _rebuild_sharp(server_dir)
+    _prepare_image_library(server_dir)
 
     # Also import build data if a build tarball exists alongside the server
     build_data = DATA_DIR / "build-data"
@@ -6682,7 +6740,7 @@ def _cmd_start(args):
         log.warning("Sharp failed to load — rebuilding against system libvips...")
         log.warning("  reason: %s", err.splitlines()[-1] if err else "(unknown)")
         try:
-            _rebuild_sharp(Path(server_dir))
+            _prepare_image_library(Path(server_dir))
             _sharp_repair_failed_marker().unlink(missing_ok=True)
         except (RuntimeError, subprocess.SubprocessError, OSError) as e:
             log.error("%s", e)

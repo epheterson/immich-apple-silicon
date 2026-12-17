@@ -5042,3 +5042,67 @@ class TestServerUpdateIsSafe:
                 m._import_server(str(server_tgz), "3.4.3")
         assert (tmp_path / "build-data" / "geodata" / "geodata-date.txt").read_text() == "old"
         assert not (tmp_path / "build-data.staging").exists()
+
+
+class TestImageLibrary:
+    """Immich 4.0 replaced Sharp with @immich/native-core, a Rust addon whose
+    image ships only Linux builds; the accelerator supplies a macOS one."""
+
+    def _server(self, tmp_path, native_core: bool):
+        server = tmp_path / "server"
+        if native_core:
+            (server / "node_modules" / "@immich" / "native-core" / "dist").mkdir(parents=True)
+        else:
+            (server / "node_modules" / ".pnpm" / "sharp@0.34.5" / "node_modules" / "sharp").mkdir(parents=True)
+        return server
+
+    def test_sharp_versions_still_get_sharp(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=False)
+        with patch.object(m, "_rebuild_sharp") as sharp, patch.object(m, "_install_native_core") as core:
+            m._prepare_image_library(server)
+        sharp.assert_called_once_with(server)
+        core.assert_not_called()
+
+    def test_native_core_versions_get_our_macos_build(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        built = tmp_path / "native-core.darwin-arm64.node"
+        built.write_bytes(b"macho")
+        monkeypatch.setenv("IMMICH_ACCELERATOR_NATIVE_CORE", str(built))
+        with patch.object(m, "_rebuild_sharp") as sharp:
+            m._prepare_image_library(server)
+        sharp.assert_not_called()
+        dest = server / "node_modules" / "@immich" / "native-core" / "dist" / m.NATIVE_CORE_NODE
+        assert dest.read_bytes() == b"macho"
+
+    def test_brew_install_is_found_without_the_override(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.delenv("IMMICH_ACCELERATOR_NATIVE_CORE", raising=False)
+        built = tmp_path / "opt" / "libexec" / "native-core" / m.NATIVE_CORE_NODE
+        built.parent.mkdir(parents=True)
+        built.write_bytes(b"macho")
+        with patch.object(m, "_opt_dir", return_value=tmp_path / "opt"):
+            assert m._native_core_binary() == built
+
+    def test_a_missing_build_says_how_to_get_one(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        monkeypatch.delenv("IMMICH_ACCELERATOR_NATIVE_CORE", raising=False)
+        with patch.object(m, "_opt_dir", return_value=tmp_path / "nope"):
+            with pytest.raises(RuntimeError, match="brew upgrade immich-accelerator"):
+                m._prepare_image_library(server)
+
+    def test_start_preflight_loads_native_core_not_sharp(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        done = MagicMock(returncode=0, stdout="sharp-ok 8.19.0\n", stderr="")
+        with patch.object(m.subprocess, "run", return_value=done) as run:
+            assert m._verify_sharp_loads(str(server), "node") == (True, "")
+        script = " ".join(run.call_args[0][0])
+        assert "@immich/native-core" in script and "require('sharp')" not in script
