@@ -2278,6 +2278,7 @@ def _download_immich_server(version: str) -> Path:
         if server_dir.exists():
             shutil.rmtree(server_dir)
         staging.rename(server_dir)
+        os.utime(server_dir)  # prune's grace counts from here
         live = _swap_in_build_data(build_data, bare_version)
         installed = True
     finally:
@@ -2364,6 +2365,7 @@ def _extract_immich_server(docker: str, container: str, version: str) -> Path:
         if server_dir.exists():
             shutil.rmtree(server_dir)
         staging.rename(server_dir)
+        os.utime(server_dir)  # prune's grace counts from here
         build_data = _swap_in_build_data(build_data, bare_version)
         installed = True
     finally:

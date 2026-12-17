@@ -4964,6 +4964,21 @@ class TestServerUpdateIsSafe:
                 assert m.extract_immich_server("docker", "c", "3.4.3") == tmp_path / "server" / "3.4.3"
                 lock.assert_not_called()
 
+    def test_prune_leaves_a_build_just_installed(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        self._old_install(tmp_path)
+        _, patches = self._registry(list(self._layers()))
+        with patch.object(m, "DATA_DIR", tmp_path), contextlib.ExitStack() as st:
+            for p in patches:
+                st.enter_context(p)
+            # Old files, as a real extraction preserves them.
+            m.download_immich_server("3.4.3")
+            os.utime(tmp_path / "server" / "3.4.3" / "dist" / "main.js", (0, 0))
+            # A start still configured for 3.4.2 prunes before update saves 3.4.3.
+            m._prune_old_server_versions("3.4.2")
+        assert (tmp_path / "server" / "3.4.3").is_dir()
+
     def test_prune_skips_when_the_lock_cannot_be_opened(self, tmp_path):
         import immich_accelerator.__main__ as m
 
@@ -4998,17 +5013,14 @@ class TestServerUpdateIsSafe:
 
         (tmp_path / "server" / "3.4.2").mkdir(parents=True)
         (tmp_path / "server" / "3.4.3.staging").mkdir()
+        # Past prune's one-hour grace, so only the lock can keep it.
+        hour_ago = time.time() - 3700
+        os.utime(tmp_path / "server" / "3.4.3.staging", (hour_ago, hour_ago))
         with open(tmp_path / "server-install.lock", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with patch.object(m, "DATA_DIR", tmp_path):
                 m._prune_old_server_versions("3.4.2")
             assert (tmp_path / "server" / "3.4.3.staging").is_dir()
-        # Just written: could be an install that has not recorded itself yet.
-        with patch.object(m, "DATA_DIR", tmp_path):
-            m._prune_old_server_versions("3.4.2")
-        assert (tmp_path / "server" / "3.4.3.staging").is_dir()
-        hour_ago = time.time() - 3700
-        os.utime(tmp_path / "server" / "3.4.3.staging", (hour_ago, hour_ago))
         with patch.object(m, "DATA_DIR", tmp_path):
             m._prune_old_server_versions("3.4.2")
         assert sorted(p.name for p in (tmp_path / "server").iterdir()) == ["3.4.2"]
