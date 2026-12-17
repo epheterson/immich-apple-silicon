@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19.3 - 2026-12-16
+
+### Fixed
+- **A failed or interrupted Immich server update no longer breaks the installed version.** The new server and build data are prepared alongside the working ones, checked for their geodata and core plugin, and swapped in only once complete. A download whose connection drops is retried, a layer that can't be fetched fails the update instead of leaving build data without its geodata, and an update and a start at the same moment no longer delete each other's files. Thanks to @shanegrogan for the report and for pointing at the right code (#220).
+- **Running the test suite on a Mac that runs the accelerator no longer stops its worker.** Two tests reached the real process list and the installed formula; both are now kept to the test's own sandbox.
+
 ## 1.19.2 - 2026-12-14
 
 ### Changed

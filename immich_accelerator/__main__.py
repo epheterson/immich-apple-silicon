@@ -1953,18 +1953,131 @@ def _prune_old_server_versions(current_bare: str) -> None:
     server_root = DATA_DIR / "server"
     if not server_root.is_dir():
         return
-    try:
-        entries = list(server_root.iterdir())
-    except OSError:
-        return
-    for entry in entries:
+    # An update in another process owns its <version>.staging dir until it
+    # renames it into place. Pruning under it deleted a download mid-flight
+    # (#220), so skip the prune entirely while one is running; the next start
+    # catches up.
+    with _server_install_lock(wait=False) as locked:
+        if not locked:
+            log.debug("A server install is in progress; not pruning old builds.")
+            return
         try:
-            if not entry.is_dir() or entry.name == current_bare:
-                continue
-            shutil.rmtree(entry)
-            log.info("Pruned old server build: server/%s", entry.name)
-        except OSError as e:
-            log.warning("Could not prune server/%s: %s", entry.name, e)
+            entries = list(server_root.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                if not entry.is_dir() or entry.name == current_bare:
+                    continue
+                # An install that just finished has released the lock but not
+                # yet recorded its version in config, so to this caller it
+                # looks old. Leave anything written in the last hour.
+                if time.time() - entry.stat().st_mtime < 3600:
+                    continue
+                shutil.rmtree(entry)
+                log.info("Pruned old server build: server/%s", entry.name)
+            except OSError as e:
+                log.warning("Could not prune server/%s: %s", entry.name, e)
+
+
+SERVER_INSTALL_LOCK_TIMEOUT = 1800.0
+
+
+@contextlib.contextmanager
+def _server_install_lock(wait: bool = True):
+    """Serialize everything that writes server/ and build-data across processes.
+
+    The watcher, `update`, `setup`, the self-test and `start`'s prune can all
+    touch the same <version>.staging and build-data paths. Two of them at once
+    deleted each other's files (#220). Yields True when held. With wait=False it
+    yields False at once if another process holds it. A lock that cannot be
+    taken at all lets an install run unlocked, as before, rather than refusing
+    to install, and tells a wait=False caller (prune) no, so it skips its
+    deletions instead of running beside an unprotected install.
+    """
+    path = DATA_DIR / "server-install.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(path, "w")
+    except OSError as e:
+        log.debug("Could not open the server install lock (%s).", e)
+        yield wait
+        return
+    try:
+        deadline = time.monotonic() + SERVER_INSTALL_LOCK_TIMEOUT
+        announced = False
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not wait:
+                    yield False
+                    return
+                if time.monotonic() > deadline:
+                    raise RuntimeError(
+                        "Another Immich server install has held the lock for "
+                        f"{int(SERVER_INSTALL_LOCK_TIMEOUT // 60)} minutes."
+                    )
+                if not announced:
+                    log.info("Waiting for another Immich server install to finish...")
+                    announced = True
+                time.sleep(2)
+            except OSError as e:
+                log.debug("Could not take the server install lock (%s).", e)
+                yield wait
+                return
+        yield True
+    finally:
+        fh.close()
+
+
+def _build_data_staging() -> Path:
+    """A fresh, empty directory to build the next build-data in.
+
+    build-data is the one shared directory the running worker reads (/build).
+    Installs fill this instead and swap it in only once complete, so a failed
+    or interrupted install leaves the working version's geodata and plugins
+    untouched (#220).
+    """
+    staging = DATA_DIR / "build-data.staging"
+    if not _rmtree_or_explain(staging, what="leftover build-data staging"):
+        raise RuntimeError(f"Could not clear {staging}, see message above.")
+    staging.mkdir(parents=True)
+    return staging
+
+
+def _require_complete_build_data(new: Path, bare_version: str) -> None:
+    """Refuse staged build data without geodata, or without the core plugin
+    on a version that needs one, so an image or archive missing them fails the
+    install before anything is published, instead of replacing data that works.
+    """
+    if not (new / "geodata").is_dir():
+        raise RuntimeError(f"New build data for {bare_version} has no geodata.")
+    if _needs_core_plugin(bare_version) and not _build_has_core_plugin(new):
+        raise RuntimeError(
+            f"New build data for {bare_version} is missing the core plugin."
+        )
+
+
+def _swap_in_build_data(new: Path, bare_version: str) -> Path:
+    """Replace build-data with a completed staging copy; return the live path."""
+    _require_complete_build_data(new, bare_version)
+    live = DATA_DIR / "build-data"
+    old = DATA_DIR / "build-data.old"
+    if not _rmtree_or_explain(old, what="previous build-data"):
+        raise RuntimeError(f"Could not clear {old}, see message above.")
+    had_live = live.exists() or live.is_symlink()
+    if had_live:
+        live.rename(old)
+    try:
+        new.rename(live)
+    except OSError:
+        if had_live:
+            old.rename(live)  # put the working version's data back
+        raise
+    _rmtree_or_explain(old, what="previous build-data")
+    return live
 
 
 def download_immich_server(version: str) -> Path:
@@ -1973,6 +2086,41 @@ def download_immich_server(version: str) -> Path:
     Fetches the container image layers from GitHub Container Registry,
     extracts the server and build data. Works without Docker installed.
     """
+    # A cached build answers without waiting: a start must never queue behind
+    # an unrelated install for the lock's 30 minutes. Writes stay serialized.
+    bare = version.lstrip("v")
+    cached = _cached_server_if_current(DATA_DIR / "server" / bare, bare)
+    if cached is not None:
+        return cached
+    with _server_install_lock():
+        return _download_immich_server(version)
+
+
+LAYER_ATTEMPTS = 3
+
+
+def _fetch_layer(get, url: str, digest: str) -> bytes:
+    """A registry blob, verified, retried on a dropped connection.
+
+    urlopen's own retry covers the request; a connection that drops mid-body
+    surfaces later, from read(), as IncompleteRead (#220).
+    """
+    for attempt in range(LAYER_ATTEMPTS):
+        try:
+            data = get(url).read()
+            _check_blob_digest(data, digest)
+            return data
+        except (OSError, http.client.HTTPException, RuntimeError) as e:
+            if attempt == LAYER_ATTEMPTS - 1:
+                raise RuntimeError(
+                    f"layer {digest[:19]} failed after {LAYER_ATTEMPTS} tries: {e}"
+                ) from e
+            log.warning("  Layer %s failed (%s); retrying...", digest[:19], e)
+            time.sleep(2 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
+def _download_immich_server(version: str) -> Path:
     import urllib.request as urlreq
     import tarfile
 
@@ -2035,10 +2183,9 @@ def download_immich_server(version: str) -> Path:
         shutil.rmtree(staging)
     staging.mkdir(parents=True, exist_ok=True)
 
-    build_data = DATA_DIR / "build-data"
-    if not _rmtree_or_explain(build_data, what="stale build-data"):
-        raise RuntimeError(f"Could not clear {build_data} — see message above.")
-    build_data.mkdir(parents=True, exist_ok=True)
+    # Build the new build-data beside the live one. The working version keeps
+    # its geodata and plugins until this one is complete (#220).
+    build_data = _build_data_staging()
 
     # Download and extract layers containing server and build data.
     # Process layers largest-first because server + bulk build data live
@@ -2053,31 +2200,38 @@ def download_immich_server(version: str) -> Path:
 
     import io
 
-    for i, layer in sorted_layers:
-        size_mb = layer["size"] / 1024 / 1024
-        has_core = _build_has_core_plugin(build_data)
-        if _has_everything(bare_version, found_server, found_build, has_core):
-            break
-        digest = layer["digest"]
-        if size_mb >= 1:
-            log.info(
-                "  Downloading layer %d/%d (%.0fMB)...",
-                i + 1,
-                len(layers),
-                size_mb,
-            )
-        else:
-            log.debug(
-                "  Downloading layer %d/%d (%.0fKB)...",
-                i + 1,
-                len(layers),
-                layer["size"] / 1024,
-            )
+    installed = False
+    try:
+        for i, layer in sorted_layers:
+            size_mb = layer["size"] / 1024 / 1024
+            has_core = _build_has_core_plugin(build_data)
+            if _has_everything(bare_version, found_server, found_build, has_core):
+                break
+            digest = layer["digest"]
+            if "gzip" not in layer.get("mediaType", "gzip"):
+                log.warning(
+                    "  Skipping layer %d: unsupported type %s", i, layer["mediaType"]
+                )
+                continue
+            if size_mb >= 1:
+                log.info(
+                    "  Downloading layer %d/%d (%.0fMB)...",
+                    i + 1,
+                    len(layers),
+                    size_mb,
+                )
+            else:
+                log.debug(
+                    "  Downloading layer %d/%d (%.0fKB)...",
+                    i + 1,
+                    len(layers),
+                    layer["size"] / 1024,
+                )
 
-        try:
-            resp = _get(f"{registry}/v2/{image}/blobs/{digest}")
-            data = resp.read()
-            _check_blob_digest(data, digest)
+            # A layer that fails for good fails the whole download. Skipping it
+            # could leave build-data without its geodata and still mark it
+            # complete.
+            data = _fetch_layer(_get, f"{registry}/v2/{image}/blobs/{digest}", digest)
 
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
                 names = tf.getnames()
@@ -2101,35 +2255,38 @@ def download_immich_server(version: str) -> Path:
                 if has_build:
                     log.info("    Extracting build data...")
                     for member in tf.getmembers():
-                        if member.name.startswith("build/"):
-                            # Rewrite "build/" -> "build-data/" so files land
-                            # directly in our IMMICH_BUILD_DATA directory
-                            member.name = "build-data" + member.name[5:]
-                            tf.extract(
-                                member, str(build_data.parent), filter="data"
-                            )
+                        if not member.name.startswith("build/"):
+                            continue
+                        # Overlay whiteouts are layer bookkeeping, not files.
+                        if Path(member.name).name.startswith(".wh."):
+                            continue
+                        # Rewrite "build/" so files land in the staging dir.
+                        member.name = build_data.name + member.name[5:]
+                        tf.extract(member, str(build_data.parent), filter="data")
                     found_build = True
 
-        except Exception as e:
-            log.warning("  Layer %d failed: %s", i, e)
-            continue
+        if not found_server:
+            raise RuntimeError("Could not find server in image layers")
 
-    if not found_server:
-        shutil.rmtree(staging)
-        raise RuntimeError("Could not find server in image layers")
+        if not (staging / "dist" / "main.js").exists():
+            raise RuntimeError("Downloaded server is missing dist/main.js")
 
-    if not (staging / "dist" / "main.js").exists():
-        shutil.rmtree(staging)
-        raise RuntimeError("Downloaded server is missing dist/main.js")
+        _rebuild_sharp(staging)
 
-    _rebuild_sharp(staging)
+        _require_complete_build_data(build_data, bare_version)
+        # Move to final location
+        if server_dir.exists():
+            shutil.rmtree(server_dir)
+        staging.rename(server_dir)
+        os.utime(server_dir)  # prune's grace counts from here
+        live = _swap_in_build_data(build_data, bare_version)
+        installed = True
+    finally:
+        if not installed:
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(build_data, ignore_errors=True)
 
-    # Move to final location
-    if server_dir.exists():
-        shutil.rmtree(server_dir)
-    staging.rename(server_dir)
-
-    _finalize_build_data(build_data, bare_version)
+    _finalize_build_data(live, bare_version)
     log.info("Immich server %s ready (downloaded from ghcr.io)", bare_version)
     return server_dir
 
@@ -2144,9 +2301,17 @@ def extract_immich_server(docker: str, container: str, version: str) -> Path:
     This approach always matches the exact container version — no source
     downloads, no npm install, no TypeScript build.
     """
+    bare = version.lstrip("v")
+    cached = _cached_server_if_current(DATA_DIR / "server" / bare, bare)
+    if cached is not None:
+        return cached  # see download_immich_server
+    with _server_install_lock():
+        return _extract_immich_server(docker, container, version)
+
+
+def _extract_immich_server(docker: str, container: str, version: str) -> Path:
     bare_version = version.lstrip("v")
     server_dir = DATA_DIR / "server" / bare_version
-    build_data = DATA_DIR / "build-data"
 
     cached = _cached_server_if_current(server_dir, bare_version)
     if cached is not None:
@@ -2174,28 +2339,39 @@ def extract_immich_server(docker: str, container: str, version: str) -> Path:
         shutil.rmtree(staging)
         raise RuntimeError("Extracted server is missing dist/main.js")
 
-    # Extract build data (geodata, plugins, web assets). On a re-run this
-    # dir already exists; if we can't clear it cleanly, stop with a clear
-    # message rather than a raw traceback (and without force-deleting).
-    if not _rmtree_or_explain(build_data, what="stale build-data"):
-        raise RuntimeError(f"Could not clear {build_data} — see message above.")
-    log.info("Extracting build data...")
-    result = subprocess.run(
-        [docker, "cp", f"{container}:/build", str(build_data)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    if result.returncode != 0:
-        log.warning("Could not extract build data: %s", result.stderr.strip())
-        build_data.mkdir(parents=True, exist_ok=True)
+    # Extract build data (geodata, plugins, web assets) beside the live copy,
+    # which the working version keeps until this one is complete (#220).
+    build_data = _build_data_staging()
+    installed = False
+    try:
+        log.info("Extracting build data...")
+        result = subprocess.run(
+            [docker, "cp", f"{container}:/build/.", str(build_data)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode != 0:
+            # Without geodata the worker can't start, so this is a failed
+            # extraction, not a warning. The caller falls back to ghcr.io.
+            raise RuntimeError(
+                f"Could not extract build data: {result.stderr.strip()}"
+            )
 
-    _rebuild_sharp(staging)
+        _rebuild_sharp(staging)
 
-    # Move to final location
-    if server_dir.exists():
-        shutil.rmtree(server_dir)
-    staging.rename(server_dir)
+        _require_complete_build_data(build_data, bare_version)
+        # Move to final location
+        if server_dir.exists():
+            shutil.rmtree(server_dir)
+        staging.rename(server_dir)
+        os.utime(server_dir)  # prune's grace counts from here
+        build_data = _swap_in_build_data(build_data, bare_version)
+        installed = True
+    finally:
+        if not installed:
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(build_data, ignore_errors=True)
 
     _finalize_build_data(build_data, bare_version)
     log.info("Immich server %s ready", bare_version)
@@ -4514,6 +4690,11 @@ def _import_server(source: str, version: str) -> Path:
     - Directory containing dist/main.js (already extracted)
     - .tar.gz file (from docker cp ... | gzip)
     """
+    with _server_install_lock():
+        return _import_server_locked(source, version)
+
+
+def _import_server_locked(source: str, version: str) -> Path:
     import tarfile
 
     source_path = Path(source)
@@ -4571,11 +4752,14 @@ def _import_server(source: str, version: str) -> Path:
             build_tar = source_path.parent / build_name
             if build_tar.exists():
                 log.info("Importing build data from %s...", build_name)
-                if build_data.exists():
-                    shutil.rmtree(build_data)
-                build_data.mkdir(parents=True, exist_ok=True)
-                with tarfile.open(str(build_tar), "r:gz") as bf:
-                    bf.extractall(str(build_data), filter="data")
+                staged = _build_data_staging()
+                try:
+                    with tarfile.open(str(build_tar), "r:gz") as bf:
+                        bf.extractall(str(staged), filter="data")
+                    build_data = _swap_in_build_data(staged, bare_version)
+                except BaseException:
+                    shutil.rmtree(staged, ignore_errors=True)
+                    raise
                 # Stamp so the offline-imported build-data isn't seen as stale
                 # by the cache gate later (which would force a re-download that
                 # defeats the whole point of the offline import path).
