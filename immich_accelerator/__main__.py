@@ -1969,6 +1969,11 @@ def _prune_old_server_versions(current_bare: str) -> None:
             try:
                 if not entry.is_dir() or entry.name == current_bare:
                     continue
+                # An install that just finished has released the lock but not
+                # yet recorded its version in config, so to this caller it
+                # looks old. Leave anything written in the last hour.
+                if time.time() - entry.stat().st_mtime < 3600:
+                    continue
                 shutil.rmtree(entry)
                 log.info("Pruned old server build: server/%s", entry.name)
             except OSError as e:
@@ -1986,16 +1991,17 @@ def _server_install_lock(wait: bool = True):
     touch the same <version>.staging and build-data paths. Two of them at once
     deleted each other's files (#220). Yields True when held. With wait=False it
     yields False at once if another process holds it. A lock that cannot be
-    taken at all degrades to running unlocked, as before, rather than refusing
-    to install.
+    taken at all lets an install run unlocked, as before, rather than refusing
+    to install, and tells a wait=False caller (prune) no, so it skips its
+    deletions instead of running beside an unprotected install.
     """
     path = DATA_DIR / "server-install.lock"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fh = open(path, "w")
     except OSError as e:
-        log.debug("Could not open the server install lock (%s); unlocked.", e)
-        yield True
+        log.debug("Could not open the server install lock (%s).", e)
+        yield wait
         return
     try:
         deadline = time.monotonic() + SERVER_INSTALL_LOCK_TIMEOUT
@@ -2017,6 +2023,10 @@ def _server_install_lock(wait: bool = True):
                     log.info("Waiting for another Immich server install to finish...")
                     announced = True
                 time.sleep(2)
+            except OSError as e:
+                log.debug("Could not take the server install lock (%s).", e)
+                yield wait
+                return
         yield True
     finally:
         fh.close()
@@ -2037,8 +2047,22 @@ def _build_data_staging() -> Path:
     return staging
 
 
-def _swap_in_build_data(new: Path) -> Path:
+def _require_complete_build_data(new: Path, bare_version: str) -> None:
+    """Refuse staged build data without geodata, or without the core plugin
+    on a version that needs one, so an image or archive missing them fails the
+    install before anything is published, instead of replacing data that works.
+    """
+    if not (new / "geodata").is_dir():
+        raise RuntimeError(f"New build data for {bare_version} has no geodata.")
+    if _needs_core_plugin(bare_version) and not _build_has_core_plugin(new):
+        raise RuntimeError(
+            f"New build data for {bare_version} is missing the core plugin."
+        )
+
+
+def _swap_in_build_data(new: Path, bare_version: str) -> Path:
     """Replace build-data with a completed staging copy; return the live path."""
+    _require_complete_build_data(new, bare_version)
     live = DATA_DIR / "build-data"
     old = DATA_DIR / "build-data.old"
     if not _rmtree_or_explain(old, what="previous build-data"):
@@ -2062,6 +2086,12 @@ def download_immich_server(version: str) -> Path:
     Fetches the container image layers from GitHub Container Registry,
     extracts the server and build data. Works without Docker installed.
     """
+    # A cached build answers without waiting: a start must never queue behind
+    # an unrelated install for the lock's 30 minutes. Writes stay serialized.
+    bare = version.lstrip("v")
+    cached = _cached_server_if_current(DATA_DIR / "server" / bare, bare)
+    if cached is not None:
+        return cached
     with _server_install_lock():
         return _download_immich_server(version)
 
@@ -2243,11 +2273,12 @@ def _download_immich_server(version: str) -> Path:
 
         _rebuild_sharp(staging)
 
+        _require_complete_build_data(build_data, bare_version)
         # Move to final location
         if server_dir.exists():
             shutil.rmtree(server_dir)
         staging.rename(server_dir)
-        live = _swap_in_build_data(build_data)
+        live = _swap_in_build_data(build_data, bare_version)
         installed = True
     finally:
         if not installed:
@@ -2269,6 +2300,10 @@ def extract_immich_server(docker: str, container: str, version: str) -> Path:
     This approach always matches the exact container version — no source
     downloads, no npm install, no TypeScript build.
     """
+    bare = version.lstrip("v")
+    cached = _cached_server_if_current(DATA_DIR / "server" / bare, bare)
+    if cached is not None:
+        return cached  # see download_immich_server
     with _server_install_lock():
         return _extract_immich_server(docker, container, version)
 
@@ -2324,11 +2359,12 @@ def _extract_immich_server(docker: str, container: str, version: str) -> Path:
 
         _rebuild_sharp(staging)
 
+        _require_complete_build_data(build_data, bare_version)
         # Move to final location
         if server_dir.exists():
             shutil.rmtree(server_dir)
         staging.rename(server_dir)
-        build_data = _swap_in_build_data(build_data)
+        build_data = _swap_in_build_data(build_data, bare_version)
         installed = True
     finally:
         if not installed:
@@ -4718,7 +4754,7 @@ def _import_server_locked(source: str, version: str) -> Path:
                 try:
                     with tarfile.open(str(build_tar), "r:gz") as bf:
                         bf.extractall(str(staged), filter="data")
-                    build_data = _swap_in_build_data(staged)
+                    build_data = _swap_in_build_data(staged, bare_version)
                 except BaseException:
                     shutil.rmtree(staged, ignore_errors=True)
                     raise

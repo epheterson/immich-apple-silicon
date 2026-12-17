@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import http.client
 import json
 import os
 import signal
 import socket
 import subprocess
+import tarfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch, call
 
@@ -2131,10 +2134,14 @@ class TestPruneServerVersions:
     junk (.staging dirs) and unreadable entries without crashing startup."""
 
     def _make_server_root(self, tmp_path, names):
+        # Older than prune's one-hour grace for an install that has just
+        # finished but not yet recorded itself.
         root = tmp_path / "server"
         root.mkdir()
+        old = time.time() - 7200
         for name in names:
             (root / name).mkdir()
+            os.utime(root / name, (old, old))
         return root
 
     def test_keeps_only_current_and_clears_staging(self, tmp_path):
@@ -4879,6 +4886,7 @@ class TestServerUpdateIsSafe:
             patch.object(m, "_rebuild_sharp"),
             patch.object(m, "_has_everything", return_value=False),
             patch.object(m, "_finalize_build_data"),
+            patch.object(m, "_needs_core_plugin", return_value=False),
             patch.object(m.time, "sleep"),
         ]
 
@@ -4927,6 +4935,47 @@ class TestServerUpdateIsSafe:
         assert not (tmp_path / "build-data.staging").exists()
         assert sorted(p.name for p in (tmp_path / "server").iterdir()) == ["3.4.2"]
 
+    def test_an_image_without_geodata_keeps_the_working_version(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        self._old_install(tmp_path)
+        server = self._tgz({"usr/src/app/server/dist/main.js": b"new"})
+        build = self._tgz({"build/www/index.html": b"new"})
+        _, patches = self._registry([server, build])
+        with patch.object(m, "DATA_DIR", tmp_path), contextlib.ExitStack() as st:
+            for p in patches:
+                st.enter_context(p)
+            with pytest.raises(RuntimeError, match="no geodata"):
+                m.download_immich_server("3.4.3")
+        assert (tmp_path / "build-data" / "geodata" / "geodata-date.txt").read_text() == "old"
+        assert not (tmp_path / "build-data.staging").exists()
+        assert sorted(p.name for p in (tmp_path / "server").iterdir()) == ["3.4.2"]
+
+    def test_a_cached_server_does_not_wait_for_another_install(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        (tmp_path / "server" / "3.4.3").mkdir(parents=True)
+        with open(tmp_path / "server-install.lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(m, "DATA_DIR", tmp_path), patch.object(
+                m, "_cached_server_if_current", side_effect=lambda d, v: d
+            ), patch.object(m, "_server_install_lock") as lock:
+                assert m.download_immich_server("3.4.3") == tmp_path / "server" / "3.4.3"
+                assert m.extract_immich_server("docker", "c", "3.4.3") == tmp_path / "server" / "3.4.3"
+                lock.assert_not_called()
+
+    def test_prune_skips_when_the_lock_cannot_be_opened(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        (tmp_path / "server" / "3.4.2").mkdir(parents=True)
+        (tmp_path / "server" / "3.4.1").mkdir(parents=True)
+        (tmp_path / "server-install.lock").mkdir()  # open() fails on a directory
+        old = time.time() - 7200
+        os.utime(tmp_path / "server" / "3.4.1", (old, old))
+        with patch.object(m, "DATA_DIR", tmp_path):
+            m._prune_old_server_versions("3.4.2")
+        assert (tmp_path / "server" / "3.4.1").is_dir()
+
     def test_a_dropped_read_is_retried(self):
         import hashlib
 
@@ -4954,6 +5003,12 @@ class TestServerUpdateIsSafe:
             with patch.object(m, "DATA_DIR", tmp_path):
                 m._prune_old_server_versions("3.4.2")
             assert (tmp_path / "server" / "3.4.3.staging").is_dir()
+        # Just written: could be an install that has not recorded itself yet.
+        with patch.object(m, "DATA_DIR", tmp_path):
+            m._prune_old_server_versions("3.4.2")
+        assert (tmp_path / "server" / "3.4.3.staging").is_dir()
+        hour_ago = time.time() - 3700
+        os.utime(tmp_path / "server" / "3.4.3.staging", (hour_ago, hour_ago))
         with patch.object(m, "DATA_DIR", tmp_path):
             m._prune_old_server_versions("3.4.2")
         assert sorted(p.name for p in (tmp_path / "server").iterdir()) == ["3.4.2"]
@@ -4968,7 +5023,7 @@ class TestServerUpdateIsSafe:
         server_tgz.write_bytes(self._tgz({"server/dist/main.js": b"new"}))
         (src / "immich-build.tar.gz").write_bytes(b"not a tarball")
         with patch.object(m, "DATA_DIR", tmp_path), patch.object(m, "_rebuild_sharp"):
-            with pytest.raises(Exception):
+            with pytest.raises(tarfile.ReadError):
                 m._import_server(str(server_tgz), "3.4.3")
         assert (tmp_path / "build-data" / "geodata" / "geodata-date.txt").read_text() == "old"
         assert not (tmp_path / "build-data.staging").exists()
