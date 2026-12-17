@@ -30,6 +30,7 @@ jobs:
       # outcome, not conclusion: continue-on-error turns the conclusion green.
       menubar_outcome: ${{ steps.menubar.outcome }}
       service_sha256: ${{ steps.service.outputs.sha256 }}
+      native_core_sha256: ${{ steps.native_core.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +60,25 @@ jobs:
           VERSION="${TAG#v}"
           cd native-ml && bash scripts/release_bundle.sh "$VERSION"
           TARBALL="$(ls immich-ml-native-*.tar.gz)"
+          echo "sha256=$(shasum -a 256 "$TARBALL" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          gh release upload "$TAG" "$TARBALL" --clobber
+      # Immich 4.0's image library (@immich/native-core). Its server image has
+      # only Linux builds and Immich publishes no macOS one, so every release
+      # carries ours, built at the Immich ref pinned in native-core/IMMICH_REF.
+      # Optional like the menu-bar app: a failure ships the release without it,
+      # and only Immich 4.x installs need it.
+      - name: Build + upload native-core asset
+        id: native_core
+        continue-on-error: true
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          brew install vips
+          bash scripts/build-native-core.sh "$(cat native-core/IMMICH_REF)" nc-out
+          TARBALL="immich-native-core-${TAG#v}-macos-arm64.tar.gz"
+          tar -czf "$TARBALL" -C nc-out native-core.darwin-arm64.node
           echo "sha256=$(shasum -a 256 "$TARBALL" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           gh release upload "$TAG" "$TARBALL" --clobber
       # The SBOM and attestations below describe a release; they must never stop
@@ -353,6 +373,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           NATIVE_SHA: ${{ needs.build-native.outputs.sha256 }}
           SERVICE_SHA: ${{ needs.build-native.outputs.service_sha256 }}
+          NATIVE_CORE_SHA: ${{ needs.build-native.outputs.native_core_sha256 }}
         run: |
           export SRC_URL="https://github.com/${REPO}/archive/refs/tags/v${VERSION}.tar.gz"
           export ML_URL="https://github.com/${OWNER}/immich-ml-metal/archive/${ML_COMMIT}.tar.gz"
@@ -362,6 +383,9 @@ jobs:
           # would leave them pointing at a path that no longer exists. A
           # missing sha fails the render instead.
           export SERVICE_URL="https://github.com/${REPO}/releases/download/${TAG}/immich-accelerator-service-${VERSION}.tar.gz"
+          if [ -n "${NATIVE_CORE_SHA}" ]; then
+            export NATIVE_CORE_URL="https://github.com/${REPO}/releases/download/${TAG}/immich-native-core-${VERSION}-macos-arm64.tar.gz"
+          fi
           # ML models are fetched by the accelerator on first native start, not
           # at install time (see _maybe_fetch_native_models), so no model URL here.
           bash acc/scripts/render-formula.sh

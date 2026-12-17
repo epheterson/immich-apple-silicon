@@ -84,6 +84,30 @@ jobs:
       - name: Install the runtime the worker uses
         run: brew install node@24 vips libpq
 
+      # Immich 4.0+ imports @immich/native-core, whose image carries only Linux
+      # builds. Build ours exactly as a release does, so an Immich change that
+      # breaks it fails here. Cached on the pinned ref and the build script.
+      - name: Is this a native-core Immich?
+        id: core
+        env:
+          VERSION: ${{ needs.decide.outputs.version }}
+        run: |
+          major="${VERSION#v}"; major="${major%%.*}"
+          echo "needed=$([ "$major" -ge 4 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Cached native-core build
+        if: steps.core.outputs.needed == 'true'
+        id: core_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: nc-out
+          key: native-core-${{ hashFiles('native-core/IMMICH_REF', 'scripts/build-native-core.sh') }}
+      - name: Build native-core
+        if: steps.core.outputs.needed == 'true' && steps.core_cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-native-core.sh "$(cat native-core/IMMICH_REF)" nc-out
+      - name: Point the self-test at it
+        if: steps.core.outputs.needed == 'true'
+        run: echo "IMMICH_ACCELERATOR_NATIVE_CORE=$PWD/nc-out/native-core.darwin-arm64.node" >> "$GITHUB_ENV"
+
       - name: Self-test
         id: selftest
         env:
