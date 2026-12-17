@@ -35,7 +35,7 @@ Docker (lightweight)                Native macOS (compute)
                                     +-------------------------------+
 ```
 
-The microservices worker is extracted directly from your running Immich Docker image, so it tracks whatever version you run (verified with Immich 2.7.x through 3.4.x). Always the exact same version, no source builds. The only modification is installing the macOS-native Sharp binary for image processing. ffmpeg is intercepted by a lightweight wrapper that remaps software encoders to VideoToolbox hardware encoders and requests VideoToolbox decode for every input.
+The microservices worker is extracted directly from your running Immich Docker image, so it tracks whatever version you run (verified with Immich 2.7.x through 3.4.x, and the 4.0 release candidates). Always the exact same version, no source builds. The only modification is installing a macOS-native image library: Sharp's darwin binary up to Immich 3.x, and from Immich 4.0 our macOS build of Immich's own `@immich/native-core`, which Immich ships only for Linux. ffmpeg is intercepted by a lightweight wrapper that remaps software encoders to VideoToolbox hardware encoders and requests VideoToolbox decode for every input.
 
 ### Split: worker + ML on a remote host
 

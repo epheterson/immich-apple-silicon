@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.20.0 - 2026-12-17
+
+### Added
+- **Immich 4.0 support.** Immich 4.0 replaces Sharp with its own image library, `@immich/native-core`, and ships it only for Linux. The accelerator now builds it for macOS, installs it with the formula, and gives it to any 4.x server it installs, so thumbnails, HEIC and video keep working. Tested against 4.0.0-rc.3; earlier Immich versions keep using Sharp as before.
+
 ## 1.19.3 - 2026-12-16
 
 ### Fixed
