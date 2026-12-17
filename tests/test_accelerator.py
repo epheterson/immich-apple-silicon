@@ -5106,3 +5106,92 @@ class TestImageLibrary:
             assert m._verify_sharp_loads(str(server), "node") == (True, "")
         script = " ".join(run.call_args[0][0])
         assert "@immich/native-core" in script and "require('sharp')" not in script
+
+
+class TestStartDuringUpdate:
+    """#221: an update stops the services, builds the new server and saves the
+    new version. A start in that window (a watchdog, or by hand) launched the
+    old worker against an Immich that may already be upgraded."""
+
+    def test_a_watchdog_start_during_an_update_does_not_start_the_worker(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with m._update_lock(), patch.object(m, "_kill_stale_processes") as kill, patch.object(
+            m, "start_service"
+        ) as start:
+            m._cmd_start(argparse.Namespace(force=True))
+        kill.assert_not_called()
+        start.assert_not_called()
+
+    def test_a_second_update_is_refused_while_one_runs(self, tmp_data_dir):
+        import immich_accelerator.__main__ as m
+
+        with m._update_lock():
+            with pytest.raises(RuntimeError, match="already running"):
+                with m._update_lock():
+                    pass
+        assert not m._update_in_progress()
+
+    def test_the_watcher_holds_it_through_the_build_and_starts_after(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        seen = {}
+
+        def build(version):
+            seen["during_build"] = m._update_in_progress()
+            return Path("/srv/3.4.3")
+
+        def start(_args):
+            seen["at_start"] = m._update_in_progress()
+
+        config = dict(saved_config, version="3.4.2")
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
+            m, "cmd_stop"
+        ), patch.object(m, "_server_build_for", side_effect=build), patch.object(
+            m, "save_config"
+        ), patch.object(m, "cmd_start", side_effect=start):
+            assert m._follow_server_version(config) is True
+        assert seen == {"during_build": True, "at_start": False}
+
+    def test_update_holds_it_until_the_new_version_is_saved(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        seen = {}
+        config = dict(saved_config, version="3.4.2", immich_url="http://nas:2283")
+        with patch.object(m, "load_config", return_value=config), patch.object(
+            m, "_authoritative_version", return_value="3.4.3"
+        ), patch.object(m, "cmd_stop"), patch.object(
+            m, "_server_build_for", return_value=Path("/srv/3.4.3")
+        ), patch.object(
+            m, "save_config", side_effect=lambda c: seen.setdefault("held", m._update_in_progress())
+        ):
+            m.cmd_update(None)
+        assert seen == {"held": True}
+        assert not m._update_in_progress()
+
+
+class TestSplitStartChecksTheVersion:
+    def _config(self, saved_config, version):
+        return dict(saved_config, version=version, immich_url="http://nas:2283")
+
+    def test_refuses_a_worker_older_than_immich(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"):
+            assert m._preflight_split(self._config(saved_config, "3.4.2")) is False
+
+    def test_starts_when_they_match(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
+            m, "_warn_on_path_mismatch", return_value=False
+        ):
+            assert m._preflight_split(self._config(saved_config, "3.4.3")) is True
+
+    def test_starts_when_immich_cannot_be_asked(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with patch.object(
+            m, "_authoritative_version", side_effect=RuntimeError("unreachable")
+        ), patch.object(m, "_warn_on_path_mismatch", return_value=False):
+            assert m._preflight_split(self._config(saved_config, "3.4.2")) is True

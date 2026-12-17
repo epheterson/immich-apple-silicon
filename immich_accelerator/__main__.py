@@ -6382,6 +6382,47 @@ def _start_lock(timeout: float = 180.0):
         fh.close()
 
 
+def _update_lock_path() -> Path:
+    return DATA_DIR / "update.lock"
+
+
+@contextlib.contextmanager
+def _update_lock():
+    """Held by an update from stopping the services until the new version is
+    saved. A start in that window, from a watchdog or by hand, would launch
+    the old worker against an Immich that may already be upgraded (#221).
+    flock, so a killed update leaves no stale lock behind."""
+    path = _update_lock_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(path, "w")
+    except OSError as e:
+        log.debug("Could not open the update lock (%s); unlocked.", e)
+        yield
+        return
+    try:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another Immich update is already running.")
+        except OSError as e:
+            log.debug("Could not take the update lock (%s); unlocked.", e)
+        yield
+    finally:
+        fh.close()
+
+
+def _update_in_progress() -> bool:
+    try:
+        with open(_update_lock_path(), "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _kill_stale_processes():
     """Kill any lingering immich worker or ML processes not tracked by PID files.
 
@@ -6640,6 +6681,23 @@ def _preflight_split(config: dict) -> bool:
     log.info(
         "Split install: validating path mapping against %s", config.get("immich_url")
     )
+    # A worker older or newer than the Immich it serves runs against a
+    # database schema it was not built for. After a failed update the config
+    # still names the old version; refuse until an update matches them (#221).
+    # Immich unreachable is not a mismatch: start as before.
+    ours = str(config.get("version", "")).lstrip("v")
+    try:
+        theirs = _authoritative_version(config, timeout=5)
+    except RuntimeError:
+        theirs = None
+    if theirs and ours and theirs != ours:
+        log.error(
+            "Immich is %s but this worker is %s. Not starting it against a "
+            "different version; run `immich-accelerator update`.",
+            theirs,
+            ours,
+        )
+        return False
     api_key = config.get("api_key", "")
     upload_mount = config.get("upload_mount", "")
     if api_key and upload_mount:
@@ -6676,6 +6734,13 @@ def _cmd_start(args):
         return
     _require_worker_config(config)
     ml_enabled = _component_enabled("ml", config)
+
+    if _update_in_progress():
+        log.warning(
+            "An Immich update is in progress; not starting the worker until it "
+            "finishes. It starts the new version itself, or run start after."
+        )
+        return
 
     # Kill any stale processes before starting
     _kill_stale_processes()
@@ -7287,28 +7352,29 @@ def cmd_update(_args):
     if not config.get("immich_url"):
         immich = detect_immich(_find_running_docker())
 
-    log.info("Stopping services for update...")
-    cmd_stop(None)
+    with _update_lock():
+        log.info("Stopping services for update...")
+        cmd_stop(None)
 
-    server_dir = _server_build_for(running)
+        server_dir = _server_build_for(running)
 
-    updates = {"version": running, "server_dir": str(server_dir)}
-    if immich:
-        updates.update(
-            {
-                "db_password": immich["db_password"],
-                "db_username": immich["db_username"],
-                "db_name": immich["db_name"],
-                "db_port": immich["db_port"],
-                "redis_port": immich["redis_port"],
-            }
-        )
-        # Only update upload_mount if Docker detection found one
-        # (avoid wiping a valid config with None)
-        if immich["upload_mount"]:
-            updates["upload_mount"] = immich["upload_mount"]
-    config.update(updates)
-    save_config(config)
+        updates = {"version": running, "server_dir": str(server_dir)}
+        if immich:
+            updates.update(
+                {
+                    "db_password": immich["db_password"],
+                    "db_username": immich["db_username"],
+                    "db_name": immich["db_name"],
+                    "db_port": immich["db_port"],
+                    "redis_port": immich["redis_port"],
+                }
+            )
+            # Only update upload_mount if Docker detection found one
+            # (avoid wiping a valid config with None)
+            if immich["upload_mount"]:
+                updates["upload_mount"] = immich["upload_mount"]
+        config.update(updates)
+        save_config(config)
 
     log.info("Updated to %s. Run: python -m immich_accelerator start", running)
 
@@ -7780,11 +7846,12 @@ def _follow_server_version(config: dict) -> bool:
                     cached,
                     running,
                 )
-            cmd_stop(None)
-            server_dir = _server_build_for(running)
-            config["version"] = running
-            config["server_dir"] = str(server_dir)
-            save_config(config)
+            with _update_lock():
+                cmd_stop(None)
+                server_dir = _server_build_for(running)
+                config["version"] = running
+                config["server_dir"] = str(server_dir)
+                save_config(config)
             cmd_start(argparse.Namespace(force=True))
     except RuntimeError as e:
         log.warning("Could not switch the worker to the server's version: %s", e)
