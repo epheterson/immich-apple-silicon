@@ -4972,9 +4972,12 @@ class TestServerUpdateIsSafe:
         with patch.object(m, "DATA_DIR", tmp_path), contextlib.ExitStack() as st:
             for p in patches:
                 st.enter_context(p)
-            # Old files, as a real extraction preserves them.
+            # A long download: the build dir's own entries were last written
+            # well over an hour before it is published.
+            st.enter_context(
+                patch.object(m, "_rebuild_sharp", side_effect=lambda d: os.utime(d, (0, 0)))
+            )
             m.download_immich_server("3.4.3")
-            os.utime(tmp_path / "server" / "3.4.3" / "dist" / "main.js", (0, 0))
             # A start still configured for 3.4.2 prunes before update saves 3.4.3.
             m._prune_old_server_versions("3.4.2")
         assert (tmp_path / "server" / "3.4.3").is_dir()
