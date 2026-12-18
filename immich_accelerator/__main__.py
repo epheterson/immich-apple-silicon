@@ -1585,11 +1585,13 @@ def _install_native_core(server_dir: Path) -> None:
     # A build from older Immich code is used anyway. Immich changes this
     # library rarely, the start preflight refuses one that does not load, and
     # an accelerator nobody updates should keep working as long as it can.
-    if built_from and built_from.lstrip("v") != server_dir.name.lstrip("v"):
+    # Installs run in <version>.staging before the rename.
+    server_version = server_dir.name.removesuffix(".staging").lstrip("v")
+    if built_from and built_from.lstrip("v") != server_version:
         log.info(
             "  This server is Immich %s; using the image library built from "
             "Immich %s, which is checked to load before the worker starts.",
-            server_dir.name, built_from,
+            server_version, built_from,
         )
 
 

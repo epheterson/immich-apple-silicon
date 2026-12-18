@@ -5104,12 +5104,12 @@ class TestImageLibrary:
         that does not load."""
         import immich_accelerator.__main__ as m
 
-        server = self._server(tmp_path, native_core=True).rename(tmp_path / "4.1.0")
+        server = self._server(tmp_path, native_core=True).rename(tmp_path / "4.1.0.staging")
         self._built(tmp_path, monkeypatch)
         caplog.set_level("INFO")
         m._prepare_image_library(server)
         assert (server / "node_modules" / "@immich" / "native-core" / "dist" / m.NATIVE_CORE_NODE).exists()
-        assert "This server is Immich 4.1.0" in caplog.text and "v4.0.0" in caplog.text
+        assert "This server is Immich 4.1.0;" in caplog.text and "v4.0.0" in caplog.text
 
     def test_a_build_that_does_not_load_stops_the_start_and_says_why(self, tmp_data_dir, caplog):
         import immich_accelerator.__main__ as m
