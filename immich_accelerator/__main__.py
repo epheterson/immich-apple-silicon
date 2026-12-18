@@ -6367,7 +6367,7 @@ _STALE_ML_RE = re.compile(r"(?:^|/)python[\d.]*\b.*\s-m\s+src\.main(?:\s|$)")
 
 
 @contextlib.contextmanager
-def _start_lock(timeout: float = 180.0):
+def _start_lock(timeout: float = 180.0, fail_closed: bool = False):
     """Serialize cmd_start across processes.
 
     A component toggle runs cmd_start in the CLI process while the watcher, which
@@ -6376,14 +6376,17 @@ def _start_lock(timeout: float = 180.0):
     rebuild. flock is advisory and process-scoped, which is exactly the scope
     needed: the loser waits for the winner rather than duplicating the work.
 
-    Never fails the caller. A lock we cannot take is not a reason to refuse to
-    start; it degrades to today's behavior.
+    Never fails the caller unless fail_closed is True. A lock we cannot take
+    is not a reason to refuse to start normally; but update-driven coordination
+    fails closed to prevent races.
     """
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     fh = None
     try:
         fh = open(LOCK_FILE, "w")
     except OSError as e:
+        if fail_closed:
+            raise RuntimeError(f"Could not open the start lock {LOCK_FILE}: {e}") from e
         log.debug("Could not open the start lock (%s); proceeding unlocked.", e)
         yield
         return
@@ -6397,6 +6400,8 @@ def _start_lock(timeout: float = 180.0):
                 break
             except OSError:
                 if time.monotonic() >= deadline:
+                    if fail_closed:
+                        raise RuntimeError("Could not acquire the start lock within timeout.")
                     log.warning("Another start is still running; proceeding anyway.")
                     break
                 time.sleep(0.5)
@@ -6439,7 +6444,7 @@ def _update_lock():
             raise RuntimeError("Another Immich update is already running.")
         except OSError as e:
             raise RuntimeError(f"Could not take the update lock {path}: {e}") from e
-        with _start_lock():
+        with _start_lock(fail_closed=True):
             yield
     finally:
         fh.close()
