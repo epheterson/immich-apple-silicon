@@ -8,6 +8,7 @@ import fcntl
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -5042,3 +5043,275 @@ class TestServerUpdateIsSafe:
                 m._import_server(str(server_tgz), "3.4.3")
         assert (tmp_path / "build-data" / "geodata" / "geodata-date.txt").read_text() == "old"
         assert not (tmp_path / "build-data.staging").exists()
+
+
+class TestImageLibrary:
+    """Immich 4.0 replaced Sharp with @immich/native-core, a Rust addon whose
+    image ships only Linux builds; the accelerator supplies a macOS one."""
+
+    def _server(self, tmp_path, native_core: bool):
+        server = tmp_path / "server"
+        if native_core:
+            (server / "node_modules" / "@immich" / "native-core" / "dist").mkdir(parents=True)
+        else:
+            (server / "node_modules" / ".pnpm" / "sharp@0.34.5" / "node_modules" / "sharp").mkdir(parents=True)
+        return server
+
+    def test_sharp_versions_still_get_sharp(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=False)
+        with patch.object(m, "_rebuild_sharp") as sharp, patch.object(m, "_install_native_core") as core:
+            m._prepare_image_library(server)
+        sharp.assert_called_once_with(server)
+        core.assert_not_called()
+
+    def test_native_core_versions_get_our_macos_build(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        built = tmp_path / "native-core.darwin-arm64.node"
+        built.write_bytes(b"macho")
+        monkeypatch.setenv("IMMICH_ACCELERATOR_NATIVE_CORE", str(built))
+        with patch.object(m, "_rebuild_sharp") as sharp:
+            m._prepare_image_library(server)
+        sharp.assert_not_called()
+        dest = server / "node_modules" / "@immich" / "native-core" / "dist" / m.NATIVE_CORE_NODE
+        assert dest.read_bytes() == b"macho"
+
+    def _built(self, tmp_path, monkeypatch, ref="v4.0.0"):
+        import immich_accelerator.__main__ as m
+
+        out = tmp_path / "nc-out"
+        out.mkdir()
+        (out / m.NATIVE_CORE_NODE).write_bytes(b"macho")
+        (out / m.NATIVE_CORE_BUILD_RECORD).write_text(
+            json.dumps({"immich_ref": ref, "commit": "5442733", "native_tree": "ddf5697"})
+        )
+        monkeypatch.setenv("IMMICH_ACCELERATOR_NATIVE_CORE", str(out / m.NATIVE_CORE_NODE))
+
+    def test_the_install_records_what_the_build_came_from(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        self._built(tmp_path, monkeypatch)
+        m._prepare_image_library(server)
+        assert m._native_core_built_from(server) == "v4.0.0"
+
+    def test_a_newer_immich_still_gets_the_build(self, tmp_path, monkeypatch, caplog):
+        """An accelerator nobody updates keeps working: a build from older
+        Immich code is installed, and the start preflight is what refuses one
+        that does not load."""
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True).rename(tmp_path / "4.1.0.staging")
+        self._built(tmp_path, monkeypatch)
+        caplog.set_level("INFO")
+        m._prepare_image_library(server)
+        assert (server / "node_modules" / "@immich" / "native-core" / "dist" / m.NATIVE_CORE_NODE).exists()
+        assert "This server is Immich 4.1.0;" in caplog.text and "v4.0.0" in caplog.text
+
+    def test_a_build_that_does_not_load_stops_the_start_and_says_why(self, tmp_data_dir, caplog):
+        import immich_accelerator.__main__ as m
+
+        broken = (False, "Error: Cannot find native binding")
+        started = []
+        with patch.object(m, "_uses_native_core", return_value=True), patch.object(
+            m, "_install_native_core"
+        ), patch.object(m, "_native_core_built_from", return_value="v4.0.0"):
+            _worker_env_for({}, sharp_checks=[broken, broken], on_worker=lambda: started.append(1))
+        assert not started
+        assert "does not load with the accelerator's macOS build, built from Immich v4.0.0 code" in caplog.text
+        assert "brew upgrade immich-accelerator" in caplog.text
+
+    def test_a_build_without_a_record_still_installs(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        built = tmp_path / m.NATIVE_CORE_NODE
+        built.write_bytes(b"macho")
+        monkeypatch.setenv("IMMICH_ACCELERATOR_NATIVE_CORE", str(built))
+        m._prepare_image_library(server)
+        assert m._native_core_built_from(server) is None
+
+    def test_brew_install_is_found_without_the_override(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.delenv("IMMICH_ACCELERATOR_NATIVE_CORE", raising=False)
+        built = tmp_path / "opt" / "libexec" / "native-core" / m.NATIVE_CORE_NODE
+        built.parent.mkdir(parents=True)
+        built.write_bytes(b"macho")
+        with patch.object(m, "_opt_dir", return_value=tmp_path / "opt"):
+            assert m._native_core_binary() == built
+
+    def test_a_missing_build_says_how_to_get_one(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        monkeypatch.delenv("IMMICH_ACCELERATOR_NATIVE_CORE", raising=False)
+        with patch.object(m, "_opt_dir", return_value=tmp_path / "nope"):
+            with pytest.raises(RuntimeError, match="brew upgrade immich-accelerator"):
+                m._prepare_image_library(server)
+
+    def test_start_preflight_loads_native_core_not_sharp(self, tmp_path):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        done = MagicMock(returncode=0, stdout="sharp-ok 8.19.0\n", stderr="")
+        with patch.object(m.subprocess, "run", return_value=done) as run:
+            assert m._verify_sharp_loads(str(server), "node") == (True, "")
+        script = " ".join(run.call_args[0][0])
+        assert "@immich/native-core" in script and "require('sharp')" not in script
+
+    @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+    @pytest.mark.parametrize(
+        "body, ok",
+        [
+            ("export const vipsVersion = () => '8.19.0';", True),
+            ("throw new Error('Cannot find native binding native-core.darwin-arm64.node');", False),
+        ],
+    )
+    def test_start_preflight_runs_the_real_import(self, tmp_path, body, ok):
+        """Through real node: a missing or broken macOS build must fail the
+        preflight with its error, not read as loaded."""
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        pkg = server / "node_modules" / "@immich" / "native-core"
+        (pkg / "package.json").write_text('{"name": "@immich/native-core", "type": "module", "main": "index.js"}')
+        (pkg / "index.js").write_text(body)
+        loaded, err = m._verify_sharp_loads(str(server), shutil.which("node"))
+        assert loaded is ok
+        if not ok:
+            assert "native-core.darwin-arm64.node" in err
+
+
+class TestStartDuringUpdate:
+    """#221: an update stops the services, builds the new server and saves the
+    new version. A start in that window (a watchdog, or by hand) launched the
+    old worker against an Immich that may already be upgraded."""
+
+    def test_a_watchdog_start_during_an_update_does_not_start_the_worker(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with m._update_lock(), patch.object(m, "_kill_stale_processes") as kill, patch.object(
+            m, "start_service"
+        ) as start:
+            m._cmd_start(argparse.Namespace(force=True))
+        kill.assert_not_called()
+        start.assert_not_called()
+
+    def test_a_second_update_is_refused_while_one_runs(self, tmp_data_dir):
+        import immich_accelerator.__main__ as m
+
+        with m._update_lock():
+            with pytest.raises(RuntimeError, match="already running"):
+                with m._update_lock():
+                    pass
+        assert not m._update_in_progress()
+
+    def test_the_watcher_holds_it_through_the_build_and_starts_after(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        seen = {}
+
+        def build(version):
+            seen["during_build"] = m._update_in_progress()
+            return Path("/srv/3.4.3")
+
+        def start(_args):
+            seen["at_start"] = m._update_in_progress()
+
+        config = dict(saved_config, version="3.4.2")
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
+            m, "cmd_stop"
+        ), patch.object(m, "_server_build_for", side_effect=build), patch.object(
+            m, "save_config"
+        ), patch.object(m, "cmd_start", side_effect=start):
+            assert m._follow_server_version(config) is True
+        assert seen == {"during_build": True, "at_start": False}
+
+    def test_an_update_waits_for_a_start_already_running(self, tmp_data_dir):
+        """A start past its update check must finish before the update stops
+        it, or it launches the old build after the new version is saved."""
+        import immich_accelerator.__main__ as m
+
+        import threading
+
+        entered = threading.Event()
+
+        def update():
+            with m._update_lock():
+                entered.set()
+
+        with open(m.LOCK_FILE, "a") as start:  # a start in progress
+            fcntl.flock(start, fcntl.LOCK_EX)
+            t = threading.Thread(target=update, daemon=True)
+            t.start()
+            assert not entered.wait(1.0), "the update went ahead of a running start"
+            fcntl.flock(start, fcntl.LOCK_UN)
+        assert entered.wait(5.0), "the update never ran after the start finished"
+        t.join(5.0)
+
+    def test_an_update_that_cannot_lock_does_not_run(self, tmp_data_dir, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        # A directory where the lock file should be: open() raises OSError.
+        monkeypatch.setattr(m, "_update_lock_path", lambda: tmp_data_dir["lock_file"].parent)
+        ran = []
+        with pytest.raises(RuntimeError, match="update lock"):
+            with m._update_lock():
+                ran.append(1)
+        assert not ran
+
+    def test_update_holds_it_until_the_new_version_is_saved(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        seen = {}
+        config = dict(saved_config, version="3.4.2", immich_url="http://nas:2283")
+        with patch.object(m, "load_config", return_value=config), patch.object(
+            m, "_authoritative_version", return_value="3.4.3"
+        ), patch.object(m, "cmd_stop"), patch.object(
+            m, "_server_build_for", return_value=Path("/srv/3.4.3")
+        ), patch.object(
+            m, "save_config", side_effect=lambda c: seen.setdefault("held", m._update_in_progress())
+        ):
+            m.cmd_update(None)
+        assert seen == {"held": True}
+        assert not m._update_in_progress()
+
+
+class TestSplitStartChecksTheVersion:
+    def _config(self, saved_config, version):
+        return dict(saved_config, version=version, immich_url="http://nas:2283")
+
+    def test_refuses_a_worker_older_than_immich(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"):
+            assert m._preflight_split(self._config(saved_config, "3.4.2")) is False
+
+    def test_starts_when_they_match(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
+            m, "_warn_on_path_mismatch", return_value=False
+        ):
+            assert m._preflight_split(self._config(saved_config, "3.4.3")) is True
+
+    def test_starts_without_an_api_key_and_says_why_it_cannot_check(self, saved_config, caplog):
+        import immich_accelerator.__main__ as m
+
+        config = dict(self._config(saved_config, "3.4.2"), api_key="")
+        with patch.object(m, "_authoritative_version") as ask:
+            assert m._preflight_split(config) is True
+        ask.assert_not_called()
+        assert "no api_key" in caplog.text
+
+    def test_starts_when_immich_cannot_be_asked(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        with patch.object(
+            m, "_authoritative_version", side_effect=RuntimeError("unreachable")
+        ), patch.object(m, "_warn_on_path_mismatch", return_value=False):
+            assert m._preflight_split(self._config(saved_config, "3.4.2")) is True

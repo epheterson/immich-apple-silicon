@@ -5,7 +5,7 @@
 # WARNING: this is an UNQUOTED heredoc. No backticks or $( ) in the body (command
 # substitution corrupts the formula); shell vars are ${VAR}, Ruby is #{...}.
 # Required env: OUT SRC_URL SRC_SHA ML_URL ML_SHA REPO OWNER VERSION
-# Optional: NATIVE_URL + NATIVE_SHA, SERVICE_URL + SERVICE_SHA
+# Optional: NATIVE_URL + NATIVE_SHA, NATIVE_CORE_URL + NATIVE_CORE_SHA, SERVICE_URL + SERVICE_SHA
 set -euo pipefail
 : "${OUT:?} ${SRC_URL:?} ${SRC_SHA:?} ${ML_URL:?} ${ML_SHA:?} ${REPO:?} ${OWNER:?} ${VERSION:?}"
 
@@ -53,6 +53,25 @@ if [ -n "${SERVICE_URL:-}" ]; then
   SERVICE_RUN='run opt_libexec/"Immich Accelerator Service.app/Contents/MacOS/immich-accelerator-service"'
 fi
 
+# Immich 4.0's image library, @immich/native-core, built for macOS
+# (scripts/build-native-core.sh). Optional: only Immich 4.x needs it, and the
+# accelerator says how to get it when a 4.x server is installed without it.
+NATIVE_CORE_RESOURCE=""
+NATIVE_CORE_INSTALL=""
+if [ -n "${NATIVE_CORE_URL:-}" ]; then
+  : "${NATIVE_CORE_SHA:?}"
+  NATIVE_CORE_RESOURCE="
+  resource \"native_core\" do
+    url \"${NATIVE_CORE_URL}\"
+    sha256 \"${NATIVE_CORE_SHA}\"
+  end
+"
+  NATIVE_CORE_INSTALL="    resource(\"native_core\").stage do
+      (libexec/\"native-core\").install Dir[\"*\"]
+    end
+"
+fi
+
 cat > "$OUT" << EOF
 class ImmichAccelerator < Formula
   desc "Run Immich compute natively on Apple Silicon"
@@ -65,7 +84,7 @@ class ImmichAccelerator < Formula
     url "${ML_URL}"
     sha256 "${ML_SHA}"
   end
-${NATIVE_RESOURCE}${SERVICE_RESOURCE}
+${NATIVE_RESOURCE}${NATIVE_CORE_RESOURCE}${SERVICE_RESOURCE}
   depends_on :macos
   depends_on arch: :arm64
   # node@24 is the keg-only LTS that satisfies Immich's
@@ -85,7 +104,7 @@ ${NATIVE_RESOURCE}${SERVICE_RESOURCE}
     resource("ml").stage do
       (libexec/"ml").install Dir["*"]
     end
-${NATIVE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the CLI inherits its
+${NATIVE_INSTALL}${NATIVE_CORE_INSTALL}${SERVICE_INSTALL}    # Wrapper uses the ML venv Python so the CLI inherits its
     # third-party deps (fastapi, uvicorn - required by the
     # dashboard and already pinned in ml/requirements.txt).
     # Prevents ModuleNotFoundError on fresh installs where

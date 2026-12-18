@@ -75,11 +75,20 @@ async function decodeSize(file) {
         const meta = await sharp(await sharp(file).png().toBuffer()).metadata();
         return `${meta.width}x${meta.height}`;
     }
-    const { info } = await m.decodeImage(file, {
-        colorspace: 'srgb', processInvalidImages: false, size: 1440, edits: [],
+    // Immich 3 takes { colorspace, processInvalidImages } and returns
+    // { data, info }; 4.0 takes { profile, strict } and returns a Bitmap.
+    // Each ignores the other's fields.
+    const out = await m.decodeImage(file, {
+        colorspace: 'srgb', processInvalidImages: false, edits: [],
+        profile: 'srgb', strict: true, size: 1440,
     });
-    expect(info && info.width, 'decodeImage returned no image');
-    return `${info.width}x${info.height}`;
+    try {
+        const img = out.info || out;
+        expect(img && img.width, 'decodeImage returned no image');
+        return `${img.width}x${img.height}`;
+    } finally {
+        out.close?.();
+    }
 }
 
 // --- Images ----------------------------------------------------------------
@@ -105,7 +114,12 @@ await check('heic_thumbnail', async () => {
 });
 
 // The native macOS build, not the WebAssembly fallback (works, ~3x slower).
+// Immich 4.0 replaced Sharp with its own Rust addon; ours is a macOS build.
 await check('sharp_native', async () => {
+    const core = await import('@immich/native-core').catch(() => null);
+    if (core) {
+        return `native-core, libvips ${core.vipsVersion()}`;
+    }
     const { default: sharp } = await import('sharp');
     expect(!sharp.versions.emscripten,
         'sharp is running its WebAssembly fallback, not the native macOS build');

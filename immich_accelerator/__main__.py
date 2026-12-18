@@ -1537,6 +1537,82 @@ def _preflight_env_health(config: dict) -> bool:
 # --- Server management ---
 
 
+NATIVE_CORE_NODE = "native-core.darwin-arm64.node"
+NATIVE_CORE_BUILD_RECORD = "native-core.build.json"
+
+
+def _native_core_dir(server_dir: Path) -> Path:
+    return Path(server_dir) / "node_modules" / "@immich" / "native-core"
+
+
+def _uses_native_core(server_dir: Path | str) -> bool:
+    """Immich 4.0 replaced Sharp with @immich/native-core, its own Rust addon."""
+    return _native_core_dir(Path(server_dir)).is_dir()
+
+
+def _native_core_binary() -> Path | None:
+    """Our macOS build of @immich/native-core.
+
+    The image ships only Linux builds and Immich publishes none for macOS, so
+    the release builds one (scripts/build-native-core.sh) and the formula
+    installs it. IMMICH_ACCELERATOR_NATIVE_CORE points at one for CI and dev.
+    """
+    override = os.environ.get("IMMICH_ACCELERATOR_NATIVE_CORE")
+    candidates = [Path(override)] if override else []
+    candidates.append(_opt_dir() / "libexec" / "native-core" / NATIVE_CORE_NODE)
+    return next((p for p in candidates if p.is_file()), None)
+
+
+def _install_native_core(server_dir: Path) -> None:
+    binary = _native_core_binary()
+    if binary is None:
+        raise RuntimeError(
+            "This Immich version needs the accelerator's macOS build of "
+            "@immich/native-core, and it is not installed. "
+            "brew upgrade immich-accelerator"
+        )
+    dest = _native_core_dir(server_dir) / "dist" / NATIVE_CORE_NODE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, dest)
+    # Where the build came from travels with it, so a server it misbehaves
+    # on can be traced to the Immich code it was compiled from.
+    record = binary.parent / NATIVE_CORE_BUILD_RECORD
+    if record.is_file():
+        shutil.copy2(record, dest.parent / NATIVE_CORE_BUILD_RECORD)
+    built_from = _native_core_built_from(server_dir)
+    log.info("  Installed the macOS build of @immich/native-core%s",
+             f" (from Immich {built_from} code)" if built_from else "")
+    # A build from older Immich code is used anyway. Immich changes this
+    # library rarely, the start preflight refuses one that does not load, and
+    # an accelerator nobody updates should keep working as long as it can.
+    # Installs run in <version>.staging before the rename.
+    server_version = server_dir.name.removesuffix(".staging").lstrip("v")
+    if built_from and built_from.lstrip("v") != server_version:
+        log.info(
+            "  This server is Immich %s; using the image library built from "
+            "Immich %s, which is checked to load before the worker starts.",
+            server_version, built_from,
+        )
+
+
+def _native_core_built_from(server_dir: Path) -> str | None:
+    """The Immich ref an installed native-core build was compiled from."""
+    record = _native_core_dir(server_dir) / "dist" / NATIVE_CORE_BUILD_RECORD
+    try:
+        return str(json.loads(record.read_text())["immich_ref"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _prepare_image_library(server_dir: Path) -> None:
+    """Give the extracted server a macOS image library: Sharp up to Immich 3,
+    @immich/native-core from 4.0."""
+    if _uses_native_core(server_dir):
+        _install_native_core(server_dir)
+    else:
+        _rebuild_sharp(server_dir)
+
+
 def _rebuild_sharp(server_dir: Path) -> None:
     """Install Sharp's pre-built darwin-arm64 binary.
 
@@ -1638,18 +1714,28 @@ def _verify_sharp_loads(server_dir: str, node: str) -> tuple[bool, str]:
     worker crash mid-Nest-bootstrap 10+ seconds in with a stack
     trace that looks like an Immich bug.
     """
+    if _uses_native_core(server_dir):
+        # Immich 4.0+: no Sharp. Load the addon Immich imports instead; a
+        # missing or mismatched macOS build fails here, not mid-bootstrap.
+        script = [
+            node, "--input-type=module", "-e",
+            "const m = await import('@immich/native-core');"
+            "console.log('sharp-ok', m.vipsVersion())",
+        ]
+    else:
+        # Loading is not enough: without the native darwin binary Sharp
+        # falls back to WebAssembly, which works but is about 3x slower.
+        script = [
+            node, "-e",
+            "const s = require('sharp');"
+            "if (s.versions.emscripten) {"
+            f" console.error('{SHARP_WASM_MARKER}, not the native macOS build');"
+            " process.exit(3); }"
+            "console.log('sharp-ok')",
+        ]
     try:
         result = subprocess.run(
-            # Loading is not enough: without the native darwin binary Sharp
-            # falls back to WebAssembly, which works but is about 3x slower.
-            [
-                node, "-e",
-                "const s = require('sharp');"
-                "if (s.versions.emscripten) {"
-                f" console.error('{SHARP_WASM_MARKER}, not the native macOS build');"
-                " process.exit(3); }"
-                "console.log('sharp-ok')",
-            ],
+            script,
             cwd=server_dir,
             capture_output=True,
             text=True,
@@ -2271,7 +2357,7 @@ def _download_immich_server(version: str) -> Path:
         if not (staging / "dist" / "main.js").exists():
             raise RuntimeError("Downloaded server is missing dist/main.js")
 
-        _rebuild_sharp(staging)
+        _prepare_image_library(staging)
 
         _require_complete_build_data(build_data, bare_version)
         # Move to final location
@@ -2358,7 +2444,7 @@ def _extract_immich_server(docker: str, container: str, version: str) -> Path:
                 f"Could not extract build data: {result.stderr.strip()}"
             )
 
-        _rebuild_sharp(staging)
+        _prepare_image_library(staging)
 
         _require_complete_build_data(build_data, bare_version)
         # Move to final location
@@ -4743,7 +4829,7 @@ def _import_server_locked(source: str, version: str) -> Path:
             f"Unsupported format: {source_path}. Use a directory or .tar.gz"
         )
 
-    _rebuild_sharp(server_dir)
+    _prepare_image_library(server_dir)
 
     # Also import build data if a build tarball exists alongside the server
     build_data = DATA_DIR / "build-data"
@@ -6324,6 +6410,52 @@ def _start_lock(timeout: float = 180.0):
         fh.close()
 
 
+def _update_lock_path() -> Path:
+    return DATA_DIR / "update.lock"
+
+
+@contextlib.contextmanager
+def _update_lock():
+    """Held by an update from stopping the services until the new version is
+    saved. A start in that window, from a watchdog or by hand, would launch
+    the old worker against an Immich that may already be upgraded (#221).
+    flock, so a killed update leaves no stale lock behind.
+
+    Also takes the start lock, so a start already past its update check
+    finishes before the update stops it, and one that begins later waits and
+    then reads the new version. Fails closed: an update that cannot lock is
+    the race this exists to prevent, and a data dir it cannot write a lock
+    into is one it cannot save the new version into either."""
+    path = _update_lock_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(path, "w")
+    except OSError as e:
+        raise RuntimeError(f"Could not open the update lock {path}: {e}") from e
+    try:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another Immich update is already running.")
+        except OSError as e:
+            raise RuntimeError(f"Could not take the update lock {path}: {e}") from e
+        with _start_lock():
+            yield
+    finally:
+        fh.close()
+
+
+def _update_in_progress() -> bool:
+    try:
+        with open(_update_lock_path(), "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _kill_stale_processes():
     """Kill any lingering immich worker or ML processes not tracked by PID files.
 
@@ -6582,6 +6714,32 @@ def _preflight_split(config: dict) -> bool:
     log.info(
         "Split install: validating path mapping against %s", config.get("immich_url")
     )
+    # A worker older or newer than the Immich it serves runs against a
+    # database schema it was not built for. After a failed update the config
+    # still names the old version; refuse until an update matches them (#221).
+    # Immich unreachable is not a mismatch: start as before.
+    ours = str(config.get("version", "")).lstrip("v")
+    theirs = None
+    if not config.get("api_key"):
+        # Not refused: split installs without a key predate this check and
+        # run today. The watcher cannot follow Immich's version for them either.
+        log.warning(
+            "Cannot check this worker's version against Immich: no api_key is "
+            "set. Add one with setup so a mismatch is caught before it starts."
+        )
+    else:
+        try:
+            theirs = _authoritative_version(config, timeout=5)
+        except RuntimeError:
+            pass
+    if theirs and ours and theirs != ours:
+        log.error(
+            "Immich is %s but this worker is %s. Not starting it against a "
+            "different version; run `immich-accelerator update`.",
+            theirs,
+            ours,
+        )
+        return False
     api_key = config.get("api_key", "")
     upload_mount = config.get("upload_mount", "")
     if api_key and upload_mount:
@@ -6618,6 +6776,13 @@ def _cmd_start(args):
         return
     _require_worker_config(config)
     ml_enabled = _component_enabled("ml", config)
+
+    if _update_in_progress():
+        log.warning(
+            "An Immich update is in progress; not starting the worker until it "
+            "finishes. It starts the new version itself, or run start after."
+        )
+        return
 
     # Kill any stale processes before starting
     _kill_stale_processes()
@@ -6682,7 +6847,7 @@ def _cmd_start(args):
         log.warning("Sharp failed to load — rebuilding against system libvips...")
         log.warning("  reason: %s", err.splitlines()[-1] if err else "(unknown)")
         try:
-            _rebuild_sharp(Path(server_dir))
+            _prepare_image_library(Path(server_dir))
             _sharp_repair_failed_marker().unlink(missing_ok=True)
         except (RuntimeError, subprocess.SubprocessError, OSError) as e:
             log.error("%s", e)
@@ -6702,6 +6867,19 @@ def _cmd_start(args):
             log.error("Sharp still fails to load after rebuild:")
             for line in err.splitlines()[-10:]:
                 log.error("  %s", line)
+            if _uses_native_core(server_dir):
+                built_from = _native_core_built_from(Path(server_dir))
+                log.error(
+                    "The worker cannot start: Immich's image library "
+                    "(@immich/native-core) does not load with the accelerator's "
+                    "macOS build%s. Immich %s may have changed it: "
+                    "brew upgrade immich-accelerator, and if that is already "
+                    "the latest, report it at "
+                    "https://github.com/epheterson/immich-apple-silicon/issues",
+                    f", built from Immich {built_from} code" if built_from else "",
+                    Path(server_dir).name,
+                )
+                return
             log.error(
                 "The worker cannot start without a working Sharp binding. "
                 "If you just ran `brew upgrade`, revert to a supported node "
@@ -7229,28 +7407,29 @@ def cmd_update(_args):
     if not config.get("immich_url"):
         immich = detect_immich(_find_running_docker())
 
-    log.info("Stopping services for update...")
-    cmd_stop(None)
+    with _update_lock():
+        log.info("Stopping services for update...")
+        cmd_stop(None)
 
-    server_dir = _server_build_for(running)
+        server_dir = _server_build_for(running)
 
-    updates = {"version": running, "server_dir": str(server_dir)}
-    if immich:
-        updates.update(
-            {
-                "db_password": immich["db_password"],
-                "db_username": immich["db_username"],
-                "db_name": immich["db_name"],
-                "db_port": immich["db_port"],
-                "redis_port": immich["redis_port"],
-            }
-        )
-        # Only update upload_mount if Docker detection found one
-        # (avoid wiping a valid config with None)
-        if immich["upload_mount"]:
-            updates["upload_mount"] = immich["upload_mount"]
-    config.update(updates)
-    save_config(config)
+        updates = {"version": running, "server_dir": str(server_dir)}
+        if immich:
+            updates.update(
+                {
+                    "db_password": immich["db_password"],
+                    "db_username": immich["db_username"],
+                    "db_name": immich["db_name"],
+                    "db_port": immich["db_port"],
+                    "redis_port": immich["redis_port"],
+                }
+            )
+            # Only update upload_mount if Docker detection found one
+            # (avoid wiping a valid config with None)
+            if immich["upload_mount"]:
+                updates["upload_mount"] = immich["upload_mount"]
+        config.update(updates)
+        save_config(config)
 
     log.info("Updated to %s. Run: python -m immich_accelerator start", running)
 
@@ -7722,11 +7901,12 @@ def _follow_server_version(config: dict) -> bool:
                     cached,
                     running,
                 )
-            cmd_stop(None)
-            server_dir = _server_build_for(running)
-            config["version"] = running
-            config["server_dir"] = str(server_dir)
-            save_config(config)
+            with _update_lock():
+                cmd_stop(None)
+                server_dir = _server_build_for(running)
+                config["version"] = running
+                config["server_dir"] = str(server_dir)
+                save_config(config)
             cmd_start(argparse.Namespace(force=True))
     except RuntimeError as e:
         log.warning("Could not switch the worker to the server's version: %s", e)
