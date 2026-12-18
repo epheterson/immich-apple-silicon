@@ -6391,23 +6391,28 @@ def _update_lock():
     """Held by an update from stopping the services until the new version is
     saved. A start in that window, from a watchdog or by hand, would launch
     the old worker against an Immich that may already be upgraded (#221).
-    flock, so a killed update leaves no stale lock behind."""
+    flock, so a killed update leaves no stale lock behind.
+
+    Also takes the start lock, so a start already past its update check
+    finishes before the update stops it, and one that begins later waits and
+    then reads the new version. Fails closed: an update that cannot lock is
+    the race this exists to prevent, and a data dir it cannot write a lock
+    into is one it cannot save the new version into either."""
     path = _update_lock_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fh = open(path, "w")
     except OSError as e:
-        log.debug("Could not open the update lock (%s); unlocked.", e)
-        yield
-        return
+        raise RuntimeError(f"Could not open the update lock {path}: {e}") from e
     try:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Another Immich update is already running.")
         except OSError as e:
-            log.debug("Could not take the update lock (%s); unlocked.", e)
-        yield
+            raise RuntimeError(f"Could not take the update lock {path}: {e}") from e
+        with _start_lock():
+            yield
     finally:
         fh.close()
 
@@ -6686,10 +6691,19 @@ def _preflight_split(config: dict) -> bool:
     # still names the old version; refuse until an update matches them (#221).
     # Immich unreachable is not a mismatch: start as before.
     ours = str(config.get("version", "")).lstrip("v")
-    try:
-        theirs = _authoritative_version(config, timeout=5)
-    except RuntimeError:
-        theirs = None
+    theirs = None
+    if not config.get("api_key"):
+        # Not refused: split installs without a key predate this check and
+        # run today. The watcher cannot follow Immich's version for them either.
+        log.warning(
+            "Cannot check this worker's version against Immich: no api_key is "
+            "set. Add one with setup so a mismatch is caught before it starts."
+        )
+    else:
+        try:
+            theirs = _authoritative_version(config, timeout=5)
+        except RuntimeError:
+            pass
     if theirs and ours and theirs != ours:
         log.error(
             "Immich is %s but this worker is %s. Not starting it against a "

@@ -8,6 +8,7 @@ import fcntl
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -5107,6 +5108,28 @@ class TestImageLibrary:
         script = " ".join(run.call_args[0][0])
         assert "@immich/native-core" in script and "require('sharp')" not in script
 
+    @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+    @pytest.mark.parametrize(
+        "body, ok",
+        [
+            ("export const vipsVersion = () => '8.19.0';", True),
+            ("throw new Error('Cannot find native binding native-core.darwin-arm64.node');", False),
+        ],
+    )
+    def test_start_preflight_runs_the_real_import(self, tmp_path, body, ok):
+        """Through real node: a missing or broken macOS build must fail the
+        preflight with its error, not read as loaded."""
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        pkg = server / "node_modules" / "@immich" / "native-core"
+        (pkg / "package.json").write_text('{"name": "@immich/native-core", "type": "module", "main": "index.js"}')
+        (pkg / "index.js").write_text(body)
+        loaded, err = m._verify_sharp_loads(str(server), shutil.which("node"))
+        assert loaded is ok
+        if not ok:
+            assert "native-core.darwin-arm64.node" in err
+
 
 class TestStartDuringUpdate:
     """#221: an update stops the services, builds the new server and saves the
@@ -5153,6 +5176,28 @@ class TestStartDuringUpdate:
             assert m._follow_server_version(config) is True
         assert seen == {"during_build": True, "at_start": False}
 
+    def test_an_update_waits_for_a_start_already_running(self, tmp_data_dir):
+        """A start past its update check must finish before the update stops
+        it, or it launches the old build after the new version is saved."""
+        import immich_accelerator.__main__ as m
+
+        with m._update_lock():
+            with open(m.LOCK_FILE, "a") as fh, pytest.raises(BlockingIOError):
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with open(m.LOCK_FILE, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_an_update_that_cannot_lock_does_not_run(self, tmp_data_dir, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        # A directory where the lock file should be: open() raises OSError.
+        monkeypatch.setattr(m, "_update_lock_path", lambda: tmp_data_dir["lock_file"].parent)
+        ran = []
+        with pytest.raises(RuntimeError, match="update lock"):
+            with m._update_lock():
+                ran.append(1)
+        assert not ran
+
     def test_update_holds_it_until_the_new_version_is_saved(self, saved_config):
         import immich_accelerator.__main__ as m
 
@@ -5187,6 +5232,15 @@ class TestSplitStartChecksTheVersion:
             m, "_warn_on_path_mismatch", return_value=False
         ):
             assert m._preflight_split(self._config(saved_config, "3.4.3")) is True
+
+    def test_starts_without_an_api_key_and_says_why_it_cannot_check(self, saved_config, caplog):
+        import immich_accelerator.__main__ as m
+
+        config = dict(self._config(saved_config, "3.4.2"), api_key="")
+        with patch.object(m, "_authoritative_version") as ask:
+            assert m._preflight_split(config) is True
+        ask.assert_not_called()
+        assert "no api_key" in caplog.text
 
     def test_starts_when_immich_cannot_be_asked(self, saved_config):
         import immich_accelerator.__main__ as m
