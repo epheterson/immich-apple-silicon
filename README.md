@@ -26,7 +26,7 @@ Docker (lightweight)                Native macOS (compute)
 +-----------------------+           +-------------------------------+
 |  immich-server (API)  |           |  Immich Accelerator           |
 |  postgres             |<--------->|  +- Microservices worker      |
-|  redis                |  DB+Redis |  |  +- Sharp (thumbnails)     |
+|  redis                |  DB+Redis |  |  +- libvips (thumbnails)   |
 |                       |           |  |  +- ffmpeg (VideoToolbox)  |
 |  WORKERS_INCLUDE=api  |           |  +- ML service                |
 |  ML_URL=host:3003     |           |     +- CLIP (MLX/Metal)       |
@@ -46,7 +46,7 @@ Host A: Docker (NAS, etc.)          Host B: Mac (compute)
 +-----------------------+           +-------------------------------+
 |  immich-server (API)  |           |  Immich Accelerator           |
 |  postgres             |<--------->|  +- Microservices worker      |
-|  redis                | DB+Redis  |  |  +- Sharp (thumbnails)     |
+|  redis                | DB+Redis  |  |  +- libvips (thumbnails)   |
 |                       |           |  |  +- ffmpeg (VideoToolbox)  |
 |  WORKERS_INCLUDE=api  |           |  +- ML service                |
 |  ML_URL=mac-ip:3003   |           |     +- CLIP (MLX/Metal)       |

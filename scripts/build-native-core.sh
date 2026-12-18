@@ -5,14 +5,16 @@
 # of it in the server image; Immich publishes no macOS build. The crate lists
 # aarch64-apple-darwin as a target and builds against Homebrew's libvips.
 #
-#   scripts/build-native-core.sh <immich-ref> <out-dir>
+#   scripts/build-native-core.sh <immich-ref> <commit> <out-dir>
 #
-# Writes <out-dir>/native-core.darwin-arm64.node. Needs cargo, git, and
+# native-core/IMMICH_REF holds the ref and its commit. Tags can move, so the
+# build refuses a checkout that is not that commit. Writes <out-dir>/native-core.darwin-arm64.node. Needs cargo, git, and
 # Homebrew vips (8.19+) with its pkg-config files.
 set -euo pipefail
 
 ref="${1:?immich ref, e.g. v4.0.0-rc.3}"
-out="${2:?output directory}"
+commit="${2:?commit the ref must point at}"
+out="${3:?output directory}"
 prefix="$(brew --prefix)"
 
 work="$(mktemp -d)"
@@ -21,6 +23,11 @@ trap 'rm -rf "$work"' EXIT
 git clone -q --depth 1 --branch "$ref" --filter=blob:none --sparse \
     https://github.com/immich-app/immich.git "$work/immich"
 git -C "$work/immich" sparse-checkout set native
+got="$(git -C "$work/immich" rev-parse HEAD)"
+if [ "$got" != "$commit" ]; then
+    echo "$ref is $got, expected $commit; refusing to build" >&2
+    exit 1
+fi
 
 # rs-vips finds libvips through pkg-config, but the link line names -lvips
 # without a search path, so Homebrew's lib dir has to be on LIBRARY_PATH.

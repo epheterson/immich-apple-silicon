@@ -103,7 +103,7 @@ jobs:
           key: native-core-${{ hashFiles('native-core/IMMICH_REF', 'scripts/build-native-core.sh') }}
       - name: Build native-core
         if: steps.core.outputs.needed == 'true' && steps.core_cache.outputs.cache-hit != 'true'
-        run: bash scripts/build-native-core.sh "$(cat native-core/IMMICH_REF)" nc-out
+        run: bash scripts/build-native-core.sh $(cat native-core/IMMICH_REF) nc-out
       - name: Point the self-test at it
         if: steps.core.outputs.needed == 'true'
         run: echo "IMMICH_ACCELERATOR_NATIVE_CORE=$PWD/nc-out/native-core.darwin-arm64.node" >> "$GITHUB_ENV"

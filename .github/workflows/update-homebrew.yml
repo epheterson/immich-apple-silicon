@@ -76,11 +76,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           brew install vips
-          bash scripts/build-native-core.sh "$(cat native-core/IMMICH_REF)" nc-out
+          bash scripts/build-native-core.sh $(cat native-core/IMMICH_REF) nc-out
           TARBALL="immich-native-core-${TAG#v}-macos-arm64.tar.gz"
           tar -czf "$TARBALL" -C nc-out native-core.darwin-arm64.node
-          echo "sha256=$(shasum -a 256 "$TARBALL" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          SHA="$(shasum -a 256 "$TARBALL" | cut -d' ' -f1)"
           gh release upload "$TAG" "$TARBALL" --clobber
+          # Only after the upload: the formula names this asset when the sha is set.
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
       # The SBOM and attestations below describe a release; they must never stop
       # one. By this point the tag and notes are public, and a failure here would
       # leave the formula on the previous version with the new release half-built.
