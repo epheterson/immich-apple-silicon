@@ -107,6 +107,26 @@ jobs:
       - name: Point the self-test at it
         if: steps.core.outputs.needed == 'true'
         run: echo "IMMICH_ACCELERATOR_NATIVE_CORE=$PWD/nc-out/native-core.darwin-arm64.node" >> "$GITHUB_ENV"
+      # Users keep running the pinned build on newer Immich until they
+      # upgrade, and the self-test below runs exactly that pairing. When
+      # Immich's native/ has moved, say so even if it passes: the next
+      # release should rebuild from the newer code.
+      - name: Has Immich's image library moved past the pin?
+        if: steps.core.outputs.needed == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.decide.outputs.version }}
+        run: |
+          theirs="$(gh api "repos/immich-app/immich/contents?ref=$VERSION" --jq '.[] | select(.name == "native") | .sha')"
+          ours="$(jq -r .native_tree nc-out/native-core.build.json)"
+          if [ "$theirs" != "$ours" ]; then
+            msg="Immich $VERSION changed native/ since the pinned build ($(cat native-core/IMMICH_REF)). The self-test checks the pinned build still works; bump native-core/IMMICH_REF in the next release."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "native/ unchanged since the pinned build"
+          fi
 
       - name: Self-test
         id: selftest

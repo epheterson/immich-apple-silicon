@@ -38,4 +38,10 @@ export LIBRARY_PATH="$prefix/lib:${LIBRARY_PATH:-}"
 mkdir -p "$out"
 cp "$work/immich/native/target/release/libnative_core_node.dylib" \
     "$out/native-core.darwin-arm64.node"
+# What it was built from, installed beside it: a server it misbehaves on can
+# be traced to the Immich code it came from. native_tree changes only when
+# Immich's native/ does, which is what decides whether a rebuild is needed.
+tree="$(git -C "$work/immich" rev-parse HEAD:native)"
+printf '{"immich_ref": "%s", "commit": "%s", "native_tree": "%s"}\n' \
+    "$ref" "$commit" "$tree" > "$out/native-core.build.json"
 echo "$out/native-core.darwin-arm64.node"

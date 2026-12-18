@@ -5079,6 +5079,61 @@ class TestImageLibrary:
         dest = server / "node_modules" / "@immich" / "native-core" / "dist" / m.NATIVE_CORE_NODE
         assert dest.read_bytes() == b"macho"
 
+    def _built(self, tmp_path, monkeypatch, ref="v4.0.0"):
+        import immich_accelerator.__main__ as m
+
+        out = tmp_path / "nc-out"
+        out.mkdir()
+        (out / m.NATIVE_CORE_NODE).write_bytes(b"macho")
+        (out / m.NATIVE_CORE_BUILD_RECORD).write_text(
+            json.dumps({"immich_ref": ref, "commit": "5442733", "native_tree": "ddf5697"})
+        )
+        monkeypatch.setenv("IMMICH_ACCELERATOR_NATIVE_CORE", str(out / m.NATIVE_CORE_NODE))
+
+    def test_the_install_records_what_the_build_came_from(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        self._built(tmp_path, monkeypatch)
+        m._prepare_image_library(server)
+        assert m._native_core_built_from(server) == "v4.0.0"
+
+    def test_a_newer_immich_still_gets_the_build(self, tmp_path, monkeypatch, caplog):
+        """An accelerator nobody updates keeps working: a build from older
+        Immich code is installed, and the start preflight is what refuses one
+        that does not load."""
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True).rename(tmp_path / "4.1.0")
+        self._built(tmp_path, monkeypatch)
+        caplog.set_level("INFO")
+        m._prepare_image_library(server)
+        assert (server / "node_modules" / "@immich" / "native-core" / "dist" / m.NATIVE_CORE_NODE).exists()
+        assert "This server is Immich 4.1.0" in caplog.text and "v4.0.0" in caplog.text
+
+    def test_a_build_that_does_not_load_stops_the_start_and_says_why(self, tmp_data_dir, caplog):
+        import immich_accelerator.__main__ as m
+
+        broken = (False, "Error: Cannot find native binding")
+        started = []
+        with patch.object(m, "_uses_native_core", return_value=True), patch.object(
+            m, "_install_native_core"
+        ), patch.object(m, "_native_core_built_from", return_value="v4.0.0"):
+            _worker_env_for({}, sharp_checks=[broken, broken], on_worker=lambda: started.append(1))
+        assert not started
+        assert "does not load with the accelerator's macOS build, built from Immich v4.0.0 code" in caplog.text
+        assert "brew upgrade immich-accelerator" in caplog.text
+
+    def test_a_build_without_a_record_still_installs(self, tmp_path, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        server = self._server(tmp_path, native_core=True)
+        built = tmp_path / m.NATIVE_CORE_NODE
+        built.write_bytes(b"macho")
+        monkeypatch.setenv("IMMICH_ACCELERATOR_NATIVE_CORE", str(built))
+        m._prepare_image_library(server)
+        assert m._native_core_built_from(server) is None
+
     def test_brew_install_is_found_without_the_override(self, tmp_path, monkeypatch):
         import immich_accelerator.__main__ as m
 

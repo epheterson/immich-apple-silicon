@@ -3,7 +3,7 @@
 ## 1.20.0 - 2026-12-17
 
 ### Added
-- **Immich 4.0 support.** Immich 4.0 replaces Sharp with its own image library, `@immich/native-core`, and ships it only for Linux. The accelerator now builds it for macOS, installs it with the formula, and gives it to any 4.x server it installs, so thumbnails, HEIC and video keep working. Tested against 4.0.0-rc.3; earlier Immich versions keep using Sharp as before.
+- **Immich 4.0 support.** Immich 4.0 replaces Sharp with its own image library, `@immich/native-core`, and ships it only for Linux. The accelerator now builds it for macOS, installs it with the formula, and gives it to any 4.x server it installs, so thumbnails, HEIC and video keep working. Immich rarely changes this library, so a later 4.x gets the same build, checked to load before the worker starts; if it doesn't load, the worker stays stopped and the log says to upgrade the accelerator. Tested against Immich 4.0.0; earlier versions keep using Sharp as before.
 
 ### Fixed
 - **A start during an update no longer launches the old worker.** An update now holds a lock from stopping the services until the new version is saved, and a worker start in that window (a watchdog's, or by hand) is turned away instead of running the previous worker against an Immich that may already be upgraded. A split install also refuses to start a worker whose version differs from its Immich, so a failed update can't leave the old worker running against a newer database. Thanks to @shanegrogan for working out how his watchdog raced the update and for suggesting both (#221).

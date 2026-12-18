@@ -1538,6 +1538,7 @@ def _preflight_env_health(config: dict) -> bool:
 
 
 NATIVE_CORE_NODE = "native-core.darwin-arm64.node"
+NATIVE_CORE_BUILD_RECORD = "native-core.build.json"
 
 
 def _native_core_dir(server_dir: Path) -> Path:
@@ -1573,7 +1574,32 @@ def _install_native_core(server_dir: Path) -> None:
     dest = _native_core_dir(server_dir) / "dist" / NATIVE_CORE_NODE
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, dest)
-    log.info("  Installed the macOS build of @immich/native-core")
+    # Where the build came from travels with it, so a server it misbehaves
+    # on can be traced to the Immich code it was compiled from.
+    record = binary.parent / NATIVE_CORE_BUILD_RECORD
+    if record.is_file():
+        shutil.copy2(record, dest.parent / NATIVE_CORE_BUILD_RECORD)
+    built_from = _native_core_built_from(server_dir)
+    log.info("  Installed the macOS build of @immich/native-core%s",
+             f" (from Immich {built_from} code)" if built_from else "")
+    # A build from older Immich code is used anyway. Immich changes this
+    # library rarely, the start preflight refuses one that does not load, and
+    # an accelerator nobody updates should keep working as long as it can.
+    if built_from and built_from.lstrip("v") != server_dir.name.lstrip("v"):
+        log.info(
+            "  This server is Immich %s; using the image library built from "
+            "Immich %s, which is checked to load before the worker starts.",
+            server_dir.name, built_from,
+        )
+
+
+def _native_core_built_from(server_dir: Path) -> str | None:
+    """The Immich ref an installed native-core build was compiled from."""
+    record = _native_core_dir(server_dir) / "dist" / NATIVE_CORE_BUILD_RECORD
+    try:
+        return str(json.loads(record.read_text())["immich_ref"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _prepare_image_library(server_dir: Path) -> None:
@@ -6839,6 +6865,19 @@ def _cmd_start(args):
             log.error("Sharp still fails to load after rebuild:")
             for line in err.splitlines()[-10:]:
                 log.error("  %s", line)
+            if _uses_native_core(server_dir):
+                built_from = _native_core_built_from(Path(server_dir))
+                log.error(
+                    "The worker cannot start: Immich's image library "
+                    "(@immich/native-core) does not load with the accelerator's "
+                    "macOS build%s. Immich %s may have changed it: "
+                    "brew upgrade immich-accelerator, and if that is already "
+                    "the latest, report it at "
+                    "https://github.com/epheterson/immich-apple-silicon/issues",
+                    f", built from Immich {built_from} code" if built_from else "",
+                    Path(server_dir).name,
+                )
+                return
             log.error(
                 "The worker cannot start without a working Sharp binding. "
                 "If you just ran `brew upgrade`, revert to a supported node "
