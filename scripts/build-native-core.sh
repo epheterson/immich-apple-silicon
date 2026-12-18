@@ -8,8 +8,9 @@
 #   scripts/build-native-core.sh <immich-ref> <commit> <out-dir>
 #
 # native-core/IMMICH_REF holds the ref and its commit. Tags can move, so the
-# build refuses a checkout that is not that commit. Writes <out-dir>/native-core.darwin-arm64.node. Needs cargo, git, and
-# Homebrew vips (8.19+) with its pkg-config files.
+# build refuses a checkout that is not that commit. Writes
+# <out-dir>/native-core.darwin-arm64.node and native-core.build.json. Needs
+# cargo, git, jq, and Homebrew vips (8.19+) with its pkg-config files.
 set -euo pipefail
 
 ref="${1:?immich ref, e.g. v4.0.0-rc.3}"
@@ -42,6 +43,7 @@ cp "$work/immich/native/target/release/libnative_core_node.dylib" \
 # be traced to the Immich code it came from. native_tree changes only when
 # Immich's native/ does, which is what decides whether a rebuild is needed.
 tree="$(git -C "$work/immich" rev-parse HEAD:native)"
-printf '{"immich_ref": "%s", "commit": "%s", "native_tree": "%s"}\n' \
-    "$ref" "$commit" "$tree" > "$out/native-core.build.json"
+jq -n --arg ref "$ref" --arg commit "$commit" --arg tree "$tree" \
+    '{immich_ref: $ref, commit: $commit, native_tree: $tree}' \
+    > "$out/native-core.build.json"
 echo "$out/native-core.darwin-arm64.node"

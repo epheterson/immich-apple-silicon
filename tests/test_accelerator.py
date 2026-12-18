@@ -5236,11 +5236,22 @@ class TestStartDuringUpdate:
         it, or it launches the old build after the new version is saved."""
         import immich_accelerator.__main__ as m
 
-        with m._update_lock():
-            with open(m.LOCK_FILE, "a") as fh, pytest.raises(BlockingIOError):
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with open(m.LOCK_FILE, "a") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        import threading
+
+        entered = threading.Event()
+
+        def update():
+            with m._update_lock():
+                entered.set()
+
+        with open(m.LOCK_FILE, "a") as start:  # a start in progress
+            fcntl.flock(start, fcntl.LOCK_EX)
+            t = threading.Thread(target=update, daemon=True)
+            t.start()
+            assert not entered.wait(1.0), "the update went ahead of a running start"
+            fcntl.flock(start, fcntl.LOCK_UN)
+        assert entered.wait(5.0), "the update never ran after the start finished"
+        t.join(5.0)
 
     def test_an_update_that_cannot_lock_does_not_run(self, tmp_data_dir, monkeypatch):
         import immich_accelerator.__main__ as m
