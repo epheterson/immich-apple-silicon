@@ -1848,13 +1848,16 @@ const fake = () => {
     def test_native_core_chooses_by_extension_without_reading_others(self, tmp_path):
         """Only HEIF extensions are read ahead, any case, so a JPEG on a
         network library costs no extra read."""
+        import os
         import shutil as sh
 
         src = REPO_ROOT / "immich_accelerator" / "selftest" / "iphone.heic"
         upper = tmp_path / "IMG_1.HEIC"
-        bare = tmp_path / "IMG_2"
         sh.copy(src, upper)
-        sh.copy(src, bare)
+        # A FIFO with no writer: any read of it would block the app past the
+        # test's timeout, so passing proves it was never opened.
+        bare = tmp_path / "IMG_2"
+        os.mkfifo(bare)
         out = self._run_native_core_app(tmp_path / "app", {"upper": str(upper), "bare": str(bare)})
         assert out["upper"]["decode"]["buffer"]
         assert not out["bare"]["decode"]["buffer"]

@@ -5319,13 +5319,19 @@ class TestStartDuringUpdate:
         import immich_accelerator.__main__ as m
 
         config = dict(saved_config, version="3.4.2")
+        landed = dict(saved_config, version="3.4.3", server_dir="/srv/3.4.3")
         with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
             m, "_saved_version", return_value="3.4.3"
-        ), patch.object(m, "cmd_stop") as stop, patch.object(m, "cmd_start") as start:
+        ), patch.object(m, "load_config", return_value=landed), patch.object(
+            m, "cmd_stop"
+        ) as stop, patch.object(m, "cmd_start") as start:
             assert m._follow_server_version(config) is True
         stop.assert_not_called()
-        start.assert_not_called()
-        assert config["version"] == "3.4.3"
+        # The other update may have left the worker stopped: start it, but
+        # without force, so a running one is left alone.
+        start.assert_called_once()
+        assert start.call_args[0][0].force is False
+        assert config["version"] == "3.4.3" and config["server_dir"] == "/srv/3.4.3"
 
     def test_update_holds_it_until_the_new_version_is_saved(self, saved_config):
         import immich_accelerator.__main__ as m

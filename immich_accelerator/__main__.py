@@ -7934,16 +7934,20 @@ def _follow_server_version(config: dict) -> bool:
                     running,
                 )
             with _update_lock():
-                # Another update may have landed while this waited for the lock.
-                if _saved_version() == running:
+                # Another update may have landed while this waited for the
+                # lock. It may have left the worker stopped (cmd_update does
+                # not start it), so still make sure one is running, without
+                # restarting one that is.
+                done_elsewhere = _saved_version() == running
+                if done_elsewhere:
+                    config.update(load_config())
+                else:
+                    cmd_stop(None)
+                    server_dir = _server_build_for(running)
                     config["version"] = running
-                    return True
-                cmd_stop(None)
-                server_dir = _server_build_for(running)
-                config["version"] = running
-                config["server_dir"] = str(server_dir)
-                save_config(config)
-            cmd_start(argparse.Namespace(force=True))
+                    config["server_dir"] = str(server_dir)
+                    save_config(config)
+            cmd_start(argparse.Namespace(force=not done_elsewhere))
     except RuntimeError as e:
         log.warning("Could not switch the worker to the server's version: %s", e)
         return False
