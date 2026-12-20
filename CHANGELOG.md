@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.20.1 - 2026-12-20
+
+### Fixed
+- **Slow HEIC thumbnails on network libraries with Immich 4.0.** HEIC and AVIF files are now read in one pass before decoding. Output is unchanged. Thanks @shanegrogan (#225).
+- **Update no longer runs under a stuck start.** Thanks @Alberto7131 (#224) and @shanegrogan (#223).
+
 ## 1.20.0 - 2026-12-17
 
 ### Added

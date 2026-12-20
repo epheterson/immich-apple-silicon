@@ -1778,6 +1778,119 @@ const fake = () => {
     def test_shim_file_exists(self):
         assert self.SHIM.exists(), "heic_decode_shim.js must ship in hooks/"
 
+    NATIVE_CORE_FAKE = (
+        "export const decodeImage = async (input, opts) => ({ buffer: Buffer.isBuffer(input), "
+        "bytes: Buffer.isBuffer(input) ? input.length : null, opts });\n"
+        "export const imageDimensions = async (input) => ({ buffer: Buffer.isBuffer(input) });\n"
+        "export const vipsVersion = () => '8.19.0';\n"
+        "export class Bitmap {}\n"
+    )
+
+    def _run_native_core_app(self, tmp_path, files, env=None):
+        """An ESM app importing @immich/native-core the way Immich 4.0's
+        media.repository does, against a fake addon, shim preloaded."""
+        import json
+        import os
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not installed")
+        has_hooks = subprocess.run(
+            [node, "-e", "process.exit(typeof require('module').registerHooks === 'function' ? 0 : 1)"]
+        )
+        if has_hooks.returncode != 0:
+            pytest.skip("this node has no module.registerHooks")
+        pkg = tmp_path / "node_modules" / "@immich" / "native-core"
+        (pkg / "dist").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({
+            "name": "@immich/native-core", "type": "module",
+            "exports": {".": {"default": "./dist/index.js"}},
+        }))
+        (pkg / "dist" / "index.js").write_text(self.NATIVE_CORE_FAKE)
+        (tmp_path / "package.json").write_text('{"type": "module"}')
+        (tmp_path / "app.js").write_text(
+            "import { decodeImage, imageDimensions, vipsVersion, Bitmap } from '@immich/native-core';\n"
+            "const files = JSON.parse(process.argv[2]);\n"
+            "const out = { vips: vipsVersion(), bitmap: typeof Bitmap, wrapped: !!decodeImage.__iaaHeifWhole };\n"
+            "for (const [k, f] of Object.entries(files)) {\n"
+            "  out[k] = { decode: await decodeImage(f, { size: 1 }), dims: await imageDimensions(f) };\n"
+            "}\n"
+            "// Synchronous write, then SIGKILL: Node's exit waits for a read stuck\n"
+            "// on a stalled file, which is exactly what one test sets up.\n"
+            "(await import('node:fs')).writeSync(1, 'RESULT' + JSON.stringify(out) + '\\n');\n"
+            "process.kill(process.pid, 'SIGKILL');\n"
+        )
+        proc = subprocess.run(
+            [node, "--require", str(self.SHIM), str(tmp_path / "app.js"), json.dumps(files)],
+            capture_output=True, text=True, timeout=60, cwd=tmp_path,
+            env={**os.environ, **(env or {})},
+        )
+        line = [x for x in proc.stdout.splitlines() if x.startswith("RESULT")]
+        assert line, f"app produced no result:\n{proc.stdout}\n{proc.stderr}"
+        return json.loads(line[0][len("RESULT"):])
+
+    def test_native_core_gets_heic_bytes_not_a_path(self, tmp_path):
+        """#225: Immich 4.0 hands native-core the original's path, and libheif
+        reads it in tiny pieces: 212 s per photo off an SMB share. A HEIC must
+        arrive as one buffer read in a single pass; a JPEG keeps its path; the
+        rest of the module is re-exported untouched."""
+        heic = REPO_ROOT / "immich_accelerator" / "selftest" / "iphone.heic"
+        jpeg = REPO_ROOT / "immich_accelerator" / "selftest" / "face.jpg"
+        out = self._run_native_core_app(tmp_path, {"heic": str(heic), "jpeg": str(jpeg)})
+        assert out["vips"] == "8.19.0" and out["bitmap"] == "function" and out["wrapped"]
+        assert out["heic"]["decode"]["buffer"] and out["heic"]["dims"]["buffer"]
+        assert out["heic"]["decode"]["bytes"] == heic.stat().st_size
+        assert out["heic"]["decode"]["opts"] == {"size": 1}, "options must pass through"
+        assert not out["jpeg"]["decode"]["buffer"] and not out["jpeg"]["dims"]["buffer"]
+
+    def test_native_core_chooses_by_extension_without_reading_others(self, tmp_path):
+        """Only HEIF extensions are read ahead, any case, so a JPEG on a
+        network library costs no extra read."""
+        import os
+        import shutil as sh
+
+        src = REPO_ROOT / "immich_accelerator" / "selftest" / "iphone.heic"
+        upper = tmp_path / "IMG_1.HEIC"
+        sh.copy(src, upper)
+        # A FIFO with no writer: any read of it would block the app past the
+        # test's timeout, so passing proves it was never opened.
+        bare = tmp_path / "IMG_2"
+        os.mkfifo(bare)
+        out = self._run_native_core_app(tmp_path / "app", {"upper": str(upper), "bare": str(bare)})
+        assert out["upper"]["decode"]["buffer"]
+        assert not out["bare"]["decode"]["buffer"]
+
+    def test_native_core_gets_the_path_when_the_read_stalls(self, tmp_path):
+        """A stalled mount must not hold the thumbnail job forever: past the
+        decode budget native-core gets the path. A FIFO with no writer blocks
+        its open exactly like a hung share."""
+        import os
+
+        stuck = tmp_path / "stuck.heic"
+        os.mkfifo(stuck)
+        out = self._run_native_core_app(
+            tmp_path / "app", {"stuck": str(stuck)},
+            env={"IMMICH_ACCELERATOR_HEIC_DECODE_BUDGET_MS": "300"},
+        )
+        assert not out["stuck"]["decode"]["buffer"]
+
+    def test_native_core_keeps_the_path_when_the_file_cannot_be_read(self, tmp_path):
+        """A missing file must reach native-core as the path, so Immich gets
+        native-core's own error rather than ours."""
+        out = self._run_native_core_app(tmp_path, {"gone": str(tmp_path / "gone.heic")})
+        assert not out["gone"]["decode"]["buffer"]
+
+    def test_native_core_heic_read_respects_the_staging_cap(self, tmp_path):
+        heic = REPO_ROOT / "immich_accelerator" / "selftest" / "iphone.heic"
+        for cap in ("0", "100"):
+            out = self._run_native_core_app(
+                tmp_path / cap, {"heic": str(heic)},
+                env={"IMMICH_ACCELERATOR_HEIC_STAGE_MAX_BYTES": cap},
+            )
+            assert not out["heic"]["decode"]["buffer"], f"cap {cap} must keep the path"
+
     def test_shim_is_wired_into_worker_node_options(self):
         """cmd_start must add the shim to the worker's NODE_OPTIONS."""
         src = (REPO_ROOT / "immich_accelerator" / "__main__.py").read_text()

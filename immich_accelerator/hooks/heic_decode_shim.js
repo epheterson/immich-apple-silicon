@@ -646,13 +646,26 @@ Module._load = function (request, parent, isMain) {
 const ESM_BRIDGE = require('url').pathToFileURL(
     require('path').join(__dirname, 'sharp_esm_bridge.mjs')
 );
+// Immich 4.0 imports @immich/native-core (ESM) by name. Its bridge re-exports
+// the whole module through this placeholder, which resolves to the URL Node
+// found for the real one, and overrides the two path-taking functions.
+const NATIVE_CORE_BRIDGE = require('url').pathToFileURL(
+    require('path').join(__dirname, 'native_core_esm_bridge.mjs')
+);
+const NATIVE_CORE_REAL = 'immich-accelerator:native-core-real';
+const BRIDGED = new Map([['sharp', ESM_BRIDGE], ['@immich/native-core', NATIVE_CORE_BRIDGE]]);
 if (typeof Module.registerHooks === 'function') {
     Module.registerHooks({
         resolve(specifier, context, nextResolve) {
+            if (specifier === NATIVE_CORE_REAL) {
+                const real = new URL(context.parentURL).searchParams.get('real');
+                return { url: real, shortCircuit: true };
+            }
             const resolved = nextResolve(specifier, context);
             const conditions = context.conditions || [];
-            if (specifier !== 'sharp' || !conditions.includes('import')) return resolved;
-            const url = new URL(ESM_BRIDGE);
+            const bridge = BRIDGED.get(specifier);
+            if (!bridge || !conditions.includes('import')) return resolved;
+            const url = new URL(bridge);
             url.searchParams.set('real', resolved.url);
             return { url: url.href, format: 'module', shortCircuit: true };
         },
@@ -660,11 +673,95 @@ if (typeof Module.registerHooks === 'function') {
 } else {
     process.stderr.write(
         '[immich-accelerator] warning: this Node has no module.registerHooks; ' +
-        'HEIC decoding will not reach ESM imports of sharp (Immich 3.3+)\n'
+        'HEIC decoding will not reach ESM imports of sharp (Immich 3.3+) ' +
+        'or @immich/native-core (Immich 4.0+)\n'
     );
+}
+
+// --- Immich 4.0: @immich/native-core (#225) --------------------------------
+//
+// Immich 4.0 decodes with its own libvips addon instead of Sharp, handing it
+// the original's path. libheif then reads the file the way it always does, in
+// tens of thousands of tiny pieces, and on an SMB library each is a network
+// round trip: 212 s for one iPhone photo that decodes in 1.5 s locally. The
+// Sharp path above stages HEICs for exactly this reason, but native-core never
+// goes through it.
+//
+// Both entry points Immich uses, decodeImage and imageDimensions, also take a
+// Buffer. For a HEIF-family file (HEIC, and AVIF, which libheif reads the same
+// way) read the whole file in one sequential pass into memory and pass the
+// bytes instead; this path never writes a staged copy. Chosen by extension, so
+// a JPEG costs no extra network read; the bytes decode by their content either
+// way. Anything over the staging cap, a read error, or a read still waiting at
+// the decode budget (a stalled mount) keeps the path.
+// IMMICH_ACCELERATOR_HEIC_STAGE_MAX_BYTES=0 turns it off.
+const HEIF_EXTS = new Set(['heic', 'heif', 'hif', 'avif']);
+
+function isHeifPath(input) {
+    if (typeof input !== 'string' || input.length === 0) return false;
+    const dot = input.lastIndexOf('.');
+    return dot >= 0 && HEIF_EXTS.has(input.slice(dot + 1).toLowerCase());
+}
+
+async function readWhole(input) {
+    const fh = await fs.promises.open(input, 'r');
+    try {
+        const { size } = await fh.stat();
+        if (size > HEIC_STAGE_MAX_BYTES) return null;
+        // Positioned reads, so nothing depends on the handle's file offset.
+        const buf = Buffer.allocUnsafe(size);
+        let off = 0;
+        while (off < size) {
+            const { bytesRead: n } = await fh.read(buf, off, size - off, off);
+            if (n === 0) break;
+            off += n;
+        }
+        return off === size ? buf : null;
+    } finally {
+        await fh.close().catch(() => {});
+    }
+}
+
+async function readHeifWhole(input) {
+    if (HEIC_STAGE_MAX_BYTES <= 0 || !isHeifPath(input)) return null;
+    let timer;
+    const expired = new Promise((resolve) => {
+        timer = setTimeout(() => resolve('expired'), DECODE_BUDGET_MS);
+        timer.unref();
+    });
+    try {
+        const work = readWhole(input);
+        work.catch(() => {}); // settles later if the deadline won
+        const out = await Promise.race([work, expired]);
+        if (out === 'expired') {
+            process.stderr.write(
+                `[immich-accelerator] reading ${input} ahead of native-core took over ` +
+                `${DECODE_BUDGET_MS} ms; using the path\n`
+            );
+            return null;
+        }
+        return out;
+    } catch (e) {
+        process.stderr.write(
+            `[immich-accelerator] reading ${input} ahead of native-core failed: ${e.message}; using the path\n`
+        );
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function wrapNativeCorePathInput(fn) {
+    if (typeof fn !== 'function' || fn.__iaaHeifWhole) return fn;
+    const wrapped = async function (input, ...rest) {
+        const buf = await readHeifWhole(input);
+        return fn.call(this, buf || input, ...rest);
+    };
+    wrapped.__iaaHeifWhole = true;
+    return wrapped;
 }
 
 // Loaded via `node --require`, where exports go unused. They exist so the
 // chain-replay behaviour can be driven directly from a test rather than
 // inferred from thumbnails, and so the ESM bridge shares the one wrapper.
-module.exports = { wrapSharp, lazyDecodedSharp, wrappedSharp };
+module.exports = { wrapSharp, lazyDecodedSharp, wrappedSharp, wrapNativeCorePathInput, readHeifWhole };

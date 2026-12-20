@@ -2481,6 +2481,16 @@ def save_config(config: dict) -> None:
     tmp.rename(CONFIG_FILE)
 
 
+def _saved_version() -> str:
+    """The Immich version config.json records now, read under the update
+    lock to see whether another update already did the work."""
+    try:
+        with open(CONFIG_FILE) as f:
+            return str(json.load(f).get("version", "")).lstrip("v")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def load_config() -> dict:
     if not CONFIG_FILE.exists():
         raise RuntimeError("Not set up yet. Run: python -m immich_accelerator setup")
@@ -6367,7 +6377,7 @@ _STALE_ML_RE = re.compile(r"(?:^|/)python[\d.]*\b.*\s-m\s+src\.main(?:\s|$)")
 
 
 @contextlib.contextmanager
-def _start_lock(timeout: float = 180.0):
+def _start_lock(timeout: float = 180.0, fail_closed: bool = False):
     """Serialize cmd_start across processes.
 
     A component toggle runs cmd_start in the CLI process while the watcher, which
@@ -6376,14 +6386,17 @@ def _start_lock(timeout: float = 180.0):
     rebuild. flock is advisory and process-scoped, which is exactly the scope
     needed: the loser waits for the winner rather than duplicating the work.
 
-    Never fails the caller. A lock we cannot take is not a reason to refuse to
-    start; it degrades to today's behavior.
+    Never fails the caller unless fail_closed is True. A lock we cannot take
+    is not a reason to refuse to start normally; but update-driven coordination
+    fails closed to prevent races.
     """
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
     fh = None
     try:
         fh = open(LOCK_FILE, "w")
     except OSError as e:
+        if fail_closed:
+            raise RuntimeError(f"Could not open the start lock {LOCK_FILE}: {e}") from e
         log.debug("Could not open the start lock (%s); proceeding unlocked.", e)
         yield
         return
@@ -6397,6 +6410,11 @@ def _start_lock(timeout: float = 180.0):
                 break
             except OSError:
                 if time.monotonic() >= deadline:
+                    if fail_closed:
+                        raise RuntimeError(
+                            f"A worker start is still running after {timeout:.0f}s; "
+                            "not updating underneath it. Try the update again."
+                        )
                     log.warning("Another start is still running; proceeding anyway.")
                     break
                 time.sleep(0.5)
@@ -6408,6 +6426,11 @@ def _start_lock(timeout: float = 180.0):
             except OSError:
                 pass
         fh.close()
+
+
+# How long an update waits for a worker start already in progress before
+# giving up rather than stopping services underneath it (#223).
+UPDATE_START_WAIT = 180.0
 
 
 def _update_lock_path() -> Path:
@@ -6439,7 +6462,7 @@ def _update_lock():
             raise RuntimeError("Another Immich update is already running.")
         except OSError as e:
             raise RuntimeError(f"Could not take the update lock {path}: {e}") from e
-        with _start_lock():
+        with _start_lock(timeout=UPDATE_START_WAIT, fail_closed=True):
             yield
     finally:
         fh.close()
@@ -7408,6 +7431,15 @@ def cmd_update(_args):
         immich = detect_immich(_find_running_docker())
 
     with _update_lock():
+        # Another update may have finished while this one waited for the
+        # lock; acting on what was read before it would install an older build.
+        saved = _saved_version()
+        running = _authoritative_version(config)
+        if not is_valid_version(running):
+            raise RuntimeError(f"Could not detect Immich version (got '{running}')")
+        if saved == running:
+            log.info("Already up to date: %s", running)
+            return
         log.info("Stopping services for update...")
         cmd_stop(None)
 
@@ -7902,12 +7934,20 @@ def _follow_server_version(config: dict) -> bool:
                     running,
                 )
             with _update_lock():
-                cmd_stop(None)
-                server_dir = _server_build_for(running)
-                config["version"] = running
-                config["server_dir"] = str(server_dir)
-                save_config(config)
-            cmd_start(argparse.Namespace(force=True))
+                # Another update may have landed while this waited for the
+                # lock. It may have left the worker stopped (cmd_update does
+                # not start it), so still make sure one is running, without
+                # restarting one that is.
+                done_elsewhere = _saved_version() == running
+                if done_elsewhere:
+                    config.update(load_config())
+                else:
+                    cmd_stop(None)
+                    server_dir = _server_build_for(running)
+                    config["version"] = running
+                    config["server_dir"] = str(server_dir)
+                    save_config(config)
+            cmd_start(argparse.Namespace(force=not done_elsewhere))
     except RuntimeError as e:
         log.warning("Could not switch the worker to the server's version: %s", e)
         return False

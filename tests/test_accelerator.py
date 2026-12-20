@@ -5253,6 +5253,42 @@ class TestStartDuringUpdate:
         assert entered.wait(5.0), "the update never ran after the start finished"
         t.join(5.0)
 
+    def test_an_update_gives_up_on_a_start_that_never_finishes(self, tmp_data_dir, monkeypatch):
+        """#223: waiting out the start lock and then going ahead anyway let the
+        update stop services underneath a start that was still running."""
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.setattr(m, "UPDATE_START_WAIT", 0.5)
+        ran = []
+        with open(m.LOCK_FILE, "a") as start:
+            fcntl.flock(start, fcntl.LOCK_EX)
+            with pytest.raises(RuntimeError, match="still running"):
+                with m._update_lock():
+                    ran.append(1)
+        assert not ran
+        assert not m._update_in_progress(), "a refused update must release its lock"
+
+    def test_an_update_refuses_when_the_start_lock_cannot_be_opened(self, tmp_data_dir, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.setattr(m, "LOCK_FILE", tmp_data_dir["lock_file"].parent)
+        ran = []
+        with pytest.raises(RuntimeError, match="start lock"):
+            with m._update_lock():
+                ran.append(1)
+        assert not ran
+
+    def test_an_ordinary_start_still_goes_ahead_without_the_lock(self, tmp_data_dir, monkeypatch):
+        """Only an update fails closed. A start that cannot lock proceeds as
+        before; refusing it would leave the worker down for no reason."""
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.setattr(m, "LOCK_FILE", tmp_data_dir["lock_file"].parent)
+        ran = []
+        with m._start_lock(timeout=0.1):
+            ran.append(1)
+        assert ran
+
     def test_an_update_that_cannot_lock_does_not_run(self, tmp_data_dir, monkeypatch):
         import immich_accelerator.__main__ as m
 
@@ -5263,6 +5299,39 @@ class TestStartDuringUpdate:
             with m._update_lock():
                 ran.append(1)
         assert not ran
+
+    def test_an_update_that_waited_does_not_redo_a_finished_one(self, saved_config):
+        """Two updates of 3.4.2 to 3.4.3: the second waited for the lock while
+        the first finished. It must not stop the worker and redo it."""
+        import immich_accelerator.__main__ as m
+
+        before = dict(saved_config, version="3.4.2", immich_url="http://nas:2283")
+        with patch.object(m, "load_config", return_value=before), patch.object(
+            m, "_saved_version", return_value="3.4.3"
+        ), patch.object(
+            m, "_authoritative_version", return_value="3.4.3"
+        ), patch.object(m, "cmd_stop") as stop, patch.object(m, "save_config") as save:
+            m.cmd_update(None)
+        stop.assert_not_called()
+        save.assert_not_called()
+
+    def test_the_watcher_does_not_redo_an_update_that_landed(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        config = dict(saved_config, version="3.4.2")
+        landed = dict(saved_config, version="3.4.3", server_dir="/srv/3.4.3")
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
+            m, "_saved_version", return_value="3.4.3"
+        ), patch.object(m, "load_config", return_value=landed), patch.object(
+            m, "cmd_stop"
+        ) as stop, patch.object(m, "cmd_start") as start:
+            assert m._follow_server_version(config) is True
+        stop.assert_not_called()
+        # The other update may have left the worker stopped: start it, but
+        # without force, so a running one is left alone.
+        start.assert_called_once()
+        assert start.call_args[0][0].force is False
+        assert config["version"] == "3.4.3" and config["server_dir"] == "/srv/3.4.3"
 
     def test_update_holds_it_until_the_new_version_is_saved(self, saved_config):
         import immich_accelerator.__main__ as m
