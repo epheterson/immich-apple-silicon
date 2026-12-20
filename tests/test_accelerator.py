@@ -5253,6 +5253,42 @@ class TestStartDuringUpdate:
         assert entered.wait(5.0), "the update never ran after the start finished"
         t.join(5.0)
 
+    def test_an_update_gives_up_on_a_start_that_never_finishes(self, tmp_data_dir, monkeypatch):
+        """#223: waiting out the start lock and then going ahead anyway let the
+        update stop services underneath a start that was still running."""
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.setattr(m, "UPDATE_START_WAIT", 0.5)
+        ran = []
+        with open(m.LOCK_FILE, "a") as start:
+            fcntl.flock(start, fcntl.LOCK_EX)
+            with pytest.raises(RuntimeError, match="still running"):
+                with m._update_lock():
+                    ran.append(1)
+        assert not ran
+        assert not m._update_in_progress(), "a refused update must release its lock"
+
+    def test_an_update_refuses_when_the_start_lock_cannot_be_opened(self, tmp_data_dir, monkeypatch):
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.setattr(m, "LOCK_FILE", tmp_data_dir["lock_file"].parent)
+        ran = []
+        with pytest.raises(RuntimeError, match="start lock"):
+            with m._update_lock():
+                ran.append(1)
+        assert not ran
+
+    def test_an_ordinary_start_still_goes_ahead_without_the_lock(self, tmp_data_dir, monkeypatch):
+        """Only an update fails closed. A start that cannot lock proceeds as
+        before; refusing it would leave the worker down for no reason."""
+        import immich_accelerator.__main__ as m
+
+        monkeypatch.setattr(m, "LOCK_FILE", tmp_data_dir["lock_file"].parent)
+        ran = []
+        with m._start_lock(timeout=0.1):
+            ran.append(1)
+        assert ran
+
     def test_an_update_that_cannot_lock_does_not_run(self, tmp_data_dir, monkeypatch):
         import immich_accelerator.__main__ as m
 

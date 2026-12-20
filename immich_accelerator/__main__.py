@@ -6401,7 +6401,10 @@ def _start_lock(timeout: float = 180.0, fail_closed: bool = False):
             except OSError:
                 if time.monotonic() >= deadline:
                     if fail_closed:
-                        raise RuntimeError("Could not acquire the start lock within timeout.")
+                        raise RuntimeError(
+                            f"A worker start is still running after {timeout:.0f}s; "
+                            "not updating underneath it. Try the update again."
+                        )
                     log.warning("Another start is still running; proceeding anyway.")
                     break
                 time.sleep(0.5)
@@ -6413,6 +6416,11 @@ def _start_lock(timeout: float = 180.0, fail_closed: bool = False):
             except OSError:
                 pass
         fh.close()
+
+
+# How long an update waits for a worker start already in progress before
+# giving up rather than stopping services underneath it (#223).
+UPDATE_START_WAIT = 180.0
 
 
 def _update_lock_path() -> Path:
@@ -6444,7 +6452,7 @@ def _update_lock():
             raise RuntimeError("Another Immich update is already running.")
         except OSError as e:
             raise RuntimeError(f"Could not take the update lock {path}: {e}") from e
-        with _start_lock(fail_closed=True):
+        with _start_lock(timeout=UPDATE_START_WAIT, fail_closed=True):
             yield
     finally:
         fh.close()
