@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.20.1 - 2026-12-20
+
+### Fixed
+- **HEIC thumbnails on a network library are fast again on Immich 4.0.** Immich 4.0's image library read each HEIC straight off the share in thousands of tiny pieces, which over SMB took minutes per photo; the local staging that prevented this on earlier Immich versions never reached it. HEIC and AVIF originals are now read in one pass and decoded from memory, with identical output. Thanks to @shanegrogan for measuring it down to the read calls (#225).
+- **An update no longer goes ahead after waiting out a slow start.** If a worker start is still running after three minutes, the update now stops and says so instead of stopping services underneath it. Thanks to @Alberto7131 for the fix (#224) and @shanegrogan for the report (#223).
+
 ## 1.20.0 - 2026-12-17
 
 ### Added
