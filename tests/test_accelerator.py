@@ -5300,6 +5300,33 @@ class TestStartDuringUpdate:
                 ran.append(1)
         assert not ran
 
+    def test_an_update_that_waited_does_not_redo_a_finished_one(self, saved_config):
+        """Two updates of 3.4.2 to 3.4.3: the second waited for the lock while
+        the first finished. It must not stop the worker and redo it."""
+        import immich_accelerator.__main__ as m
+
+        before = dict(saved_config, version="3.4.2", immich_url="http://nas:2283")
+        with patch.object(m, "load_config", return_value=before), patch.object(
+            m, "_saved_version", return_value="3.4.3"
+        ), patch.object(
+            m, "_authoritative_version", return_value="3.4.3"
+        ), patch.object(m, "cmd_stop") as stop, patch.object(m, "save_config") as save:
+            m.cmd_update(None)
+        stop.assert_not_called()
+        save.assert_not_called()
+
+    def test_the_watcher_does_not_redo_an_update_that_landed(self, saved_config):
+        import immich_accelerator.__main__ as m
+
+        config = dict(saved_config, version="3.4.2")
+        with patch.object(m, "_authoritative_version", return_value="3.4.3"), patch.object(
+            m, "_saved_version", return_value="3.4.3"
+        ), patch.object(m, "cmd_stop") as stop, patch.object(m, "cmd_start") as start:
+            assert m._follow_server_version(config) is True
+        stop.assert_not_called()
+        start.assert_not_called()
+        assert config["version"] == "3.4.3"
+
     def test_update_holds_it_until_the_new_version_is_saved(self, saved_config):
         import immich_accelerator.__main__ as m
 

@@ -2481,6 +2481,16 @@ def save_config(config: dict) -> None:
     tmp.rename(CONFIG_FILE)
 
 
+def _saved_version() -> str:
+    """The Immich version config.json records now, read under the update
+    lock to see whether another update already did the work."""
+    try:
+        with open(CONFIG_FILE) as f:
+            return str(json.load(f).get("version", "")).lstrip("v")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
 def load_config() -> dict:
     if not CONFIG_FILE.exists():
         raise RuntimeError("Not set up yet. Run: python -m immich_accelerator setup")
@@ -7421,6 +7431,15 @@ def cmd_update(_args):
         immich = detect_immich(_find_running_docker())
 
     with _update_lock():
+        # Another update may have finished while this one waited for the
+        # lock; acting on what was read before it would install an older build.
+        saved = _saved_version()
+        running = _authoritative_version(config)
+        if not is_valid_version(running):
+            raise RuntimeError(f"Could not detect Immich version (got '{running}')")
+        if saved == running:
+            log.info("Already up to date: %s", running)
+            return
         log.info("Stopping services for update...")
         cmd_stop(None)
 
@@ -7915,6 +7934,10 @@ def _follow_server_version(config: dict) -> bool:
                     running,
                 )
             with _update_lock():
+                # Another update may have landed while this waited for the lock.
+                if _saved_version() == running:
+                    config["version"] = running
+                    return True
                 cmd_stop(None)
                 server_dir = _server_build_for(running)
                 config["version"] = running
