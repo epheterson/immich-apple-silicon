@@ -126,23 +126,19 @@ const HEVC_BRANDS = new Set([
 // compatible brands that follow (4 bytes each from offset 16). The ftyp box
 // is small, so a 64-byte read covers the major brand and ~12 compatible
 // brands. Returns null for anything that isn't an ftyp-led file.
-function parseFtypBrands(buf, n) {
-    if (n < 12 || buf.toString('latin1', 4, 8) !== 'ftyp') return null;
-    const brands = [buf.toString('latin1', 8, 12).trim()];
-    for (let off = 16; off + 4 <= n; off += 4) {
-        const b = buf.toString('latin1', off, off + 4).trim();
-        if (b) brands.push(b);
-    }
-    return brands;
-}
-
 function readFtypBrands(filePath) {
     let fd;
     try {
         fd = fs.openSync(filePath, 'r');
         const buf = Buffer.alloc(64);
         const n = fs.readSync(fd, buf, 0, 64, 0);
-        return parseFtypBrands(buf, n);
+        if (n < 12 || buf.toString('latin1', 4, 8) !== 'ftyp') return null;
+        const brands = [buf.toString('latin1', 8, 12).trim()];
+        for (let off = 16; off + 4 <= n; off += 4) {
+            const b = buf.toString('latin1', off, off + 4).trim();
+            if (b) brands.push(b);
+        }
+        return brands;
     } catch (_e) {
         return null;
     } finally {
@@ -693,21 +689,23 @@ if (typeof Module.registerHooks === 'function') {
 //
 // Both entry points Immich uses, decodeImage and imageDimensions, also take a
 // Buffer. For a HEIF-family file (HEIC, and AVIF, which libheif reads the same
-// way) read the whole file in one sequential pass and pass the bytes instead.
-// No temp file to clean up, and native-core decodes it exactly as it would the
-// file. Anything else, anything over the staging cap, and any read error keeps
-// the original path. IMMICH_ACCELERATOR_HEIC_STAGE_MAX_BYTES=0 turns it off.
-const HEIF_BRANDS = new Set([...HEVC_BRANDS, 'mif1', 'msf1', 'avif', 'avis']);
+// way) read the whole file in one sequential pass into memory and pass the
+// bytes instead; this path never writes a staged copy. Chosen by extension, so
+// a JPEG costs no extra network read; the bytes decode by their content either
+// way. Anything over the staging cap, a read error, or a read still waiting at
+// the decode budget (a stalled mount) keeps the path.
+// IMMICH_ACCELERATOR_HEIC_STAGE_MAX_BYTES=0 turns it off.
+const HEIF_EXTS = new Set(['heic', 'heif', 'hif', 'avif']);
 
-async function readHeifWhole(input) {
-    if (HEIC_STAGE_MAX_BYTES <= 0 || typeof input !== 'string' || input.length === 0) return null;
-    let fh;
+function isHeifPath(input) {
+    if (typeof input !== 'string' || input.length === 0) return false;
+    const dot = input.lastIndexOf('.');
+    return dot >= 0 && HEIF_EXTS.has(input.slice(dot + 1).toLowerCase());
+}
+
+async function readWhole(input) {
+    const fh = await fs.promises.open(input, 'r');
     try {
-        fh = await fs.promises.open(input, 'r');
-        const head = Buffer.alloc(64);
-        const { bytesRead } = await fh.read(head, 0, 64, 0);
-        const brands = parseFtypBrands(head, bytesRead);
-        if (brands === null || !brands.some((b) => HEIF_BRANDS.has(b))) return null;
         const { size } = await fh.stat();
         if (size > HEIC_STAGE_MAX_BYTES) return null;
         // Positioned reads, so nothing depends on the handle's file offset.
@@ -719,13 +717,37 @@ async function readHeifWhole(input) {
             off += n;
         }
         return off === size ? buf : null;
+    } finally {
+        await fh.close().catch(() => {});
+    }
+}
+
+async function readHeifWhole(input) {
+    if (HEIC_STAGE_MAX_BYTES <= 0 || !isHeifPath(input)) return null;
+    let timer;
+    const expired = new Promise((resolve) => {
+        timer = setTimeout(() => resolve('expired'), DECODE_BUDGET_MS);
+        timer.unref();
+    });
+    try {
+        const work = readWhole(input);
+        work.catch(() => {}); // settles later if the deadline won
+        const out = await Promise.race([work, expired]);
+        if (out === 'expired') {
+            process.stderr.write(
+                `[immich-accelerator] reading ${input} ahead of native-core took over ` +
+                `${DECODE_BUDGET_MS} ms; using the path\n`
+            );
+            return null;
+        }
+        return out;
     } catch (e) {
         process.stderr.write(
             `[immich-accelerator] reading ${input} ahead of native-core failed: ${e.message}; using the path\n`
         );
         return null;
     } finally {
-        if (fh) await fh.close().catch(() => {});
+        clearTimeout(timer);
     }
 }
 

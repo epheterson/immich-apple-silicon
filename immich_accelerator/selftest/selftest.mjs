@@ -122,7 +122,7 @@ await check('sharp_native', async () => {
         // library in tiny pieces: minutes per photo over SMB (#225).
         expect(core.decodeImage && core.decodeImage.__iaaHeifWhole,
             "native-core's decodeImage is not wrapped: HEICs on a network library will decode very slowly");
-        return `native-core, libvips ${core.vipsVersion()}, HEIC read whole`;
+        return `native-core, libvips ${core.vipsVersion()}, HEIC bridge installed`;
     }
     const { default: sharp } = await import('sharp');
     expect(!sharp.versions.emscripten,

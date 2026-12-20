@@ -1797,6 +1797,11 @@ const fake = () => {
         node = shutil.which("node")
         if not node:
             pytest.skip("node not installed")
+        has_hooks = subprocess.run(
+            [node, "-e", "process.exit(typeof require('module').registerHooks === 'function' ? 0 : 1)"]
+        )
+        if has_hooks.returncode != 0:
+            pytest.skip("this node has no module.registerHooks")
         pkg = tmp_path / "node_modules" / "@immich" / "native-core"
         (pkg / "dist").mkdir(parents=True)
         (pkg / "package.json").write_text(json.dumps({
@@ -1812,7 +1817,10 @@ const fake = () => {
             "for (const [k, f] of Object.entries(files)) {\n"
             "  out[k] = { decode: await decodeImage(f, { size: 1 }), dims: await imageDimensions(f) };\n"
             "}\n"
-            "console.log('RESULT' + JSON.stringify(out));\n"
+            "// Synchronous write, then SIGKILL: Node's exit waits for a read stuck\n"
+            "// on a stalled file, which is exactly what one test sets up.\n"
+            "(await import('node:fs')).writeSync(1, 'RESULT' + JSON.stringify(out) + '\\n');\n"
+            "process.kill(process.pid, 'SIGKILL');\n"
         )
         proc = subprocess.run(
             [node, "--require", str(self.SHIM), str(tmp_path / "app.js"), json.dumps(files)],
@@ -1836,6 +1844,34 @@ const fake = () => {
         assert out["heic"]["decode"]["bytes"] == heic.stat().st_size
         assert out["heic"]["decode"]["opts"] == {"size": 1}, "options must pass through"
         assert not out["jpeg"]["decode"]["buffer"] and not out["jpeg"]["dims"]["buffer"]
+
+    def test_native_core_chooses_by_extension_without_reading_others(self, tmp_path):
+        """Only HEIF extensions are read ahead, any case, so a JPEG on a
+        network library costs no extra read."""
+        import shutil as sh
+
+        src = REPO_ROOT / "immich_accelerator" / "selftest" / "iphone.heic"
+        upper = tmp_path / "IMG_1.HEIC"
+        bare = tmp_path / "IMG_2"
+        sh.copy(src, upper)
+        sh.copy(src, bare)
+        out = self._run_native_core_app(tmp_path / "app", {"upper": str(upper), "bare": str(bare)})
+        assert out["upper"]["decode"]["buffer"]
+        assert not out["bare"]["decode"]["buffer"]
+
+    def test_native_core_gets_the_path_when_the_read_stalls(self, tmp_path):
+        """A stalled mount must not hold the thumbnail job forever: past the
+        decode budget native-core gets the path. A FIFO with no writer blocks
+        its open exactly like a hung share."""
+        import os
+
+        stuck = tmp_path / "stuck.heic"
+        os.mkfifo(stuck)
+        out = self._run_native_core_app(
+            tmp_path / "app", {"stuck": str(stuck)},
+            env={"IMMICH_ACCELERATOR_HEIC_DECODE_BUDGET_MS": "300"},
+        )
+        assert not out["stuck"]["decode"]["buffer"]
 
     def test_native_core_keeps_the_path_when_the_file_cannot_be_read(self, tmp_path):
         """A missing file must reach native-core as the path, so Immich gets
