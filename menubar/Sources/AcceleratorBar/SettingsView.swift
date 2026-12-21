@@ -371,8 +371,13 @@ struct SettingsView: View {
                                    "Video Encoding", "H.264 and HEVC on VideoToolbox")
                     encodingToggle("hardware-audio", $hardwareAudioOn,
                                    "Audio Encoding", "AAC on AudioToolbox")
+                    // The wrapper only uses it with both of the above on, so
+                    // say so rather than show a switch that does nothing.
                     encodingToggle("hardware-tonemap", $hardwareTonemapOn,
-                                   "HDR Tone Mapping", "Scale and tone map HDR video on the GPU")
+                                   "HDR Tone Mapping",
+                                   hardwareDecodeOn && hardwareVideoOn
+                                       ? "Scale and tone map HDR video on the GPU"
+                                       : "Needs Decoding and Video Encoding on")
                 }
 
                 compareSection

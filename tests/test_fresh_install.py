@@ -2714,8 +2714,8 @@ class TestGpuToneMapping:
             # Shorter side of the stored frame to N, the other rounded to even,
             # whichever way the source is rotated.
             assert vf.startswith(
-                r"scale_vt=w='if(lt(iw\,ih)\,1080\,trunc(1080*iw/ih/2)*2)'"
-                r":h='if(lt(iw\,ih)\,trunc(1080*ih/iw/2)*2\,1080)',"
+                r"scale_vt=w='if(lt(iw\,ih)\,1080\,round(1080*iw/ih/2)*2)'"
+                r":h='if(lt(iw\,ih)\,round(1080*ih/iw/2)*2\,1080)',"
             ), vf
             assert vf.endswith(
                 ",tonemap_videotoolbox=tonemap=hable:desat=0:p=bt709:t=bt709"
@@ -2728,7 +2728,10 @@ class TestGpuToneMapping:
     def test_unscaled_chain_is_just_the_tone_map(self, tmp_path):
         args = ["-i", "in.mov", "-c:v", "h264", "-vf", TONEMAPX, "out.mp4"]
         out = self._run(tmp_path, args, self.ON)
-        assert self._vf(out).startswith("tonemap_videotoolbox=tonemap=hable:")
+        assert self._vf(out) == (
+            "tonemap_videotoolbox=tonemap=hable:desat=0:p=bt709:t=bt709:m=bt709"
+            ":r=pc:peak=100:format=nv12"
+        )
 
     def test_left_alone_without_hardware_decode_or_encode(self, tmp_path):
         args = ["-i", "in.mov", "-c:v", "h264", "-vf", TONEMAPX, "out.mp4"]

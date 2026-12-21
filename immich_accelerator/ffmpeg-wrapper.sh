@@ -219,7 +219,8 @@ fi
 # stays as a display flag on the output, which is how the source carries it.
 # Immich's N is always the shorter side (getScaling picks the side by
 # orientation), so scale the stored frame's shorter side to N and compute the
-# other, rounded to even, which is what -2 means.
+# other to the nearest even number, which is what -2 means (scale_eval.c
+# rounds N*iw/ih/2 to nearest, then doubles it).
 #
 # tonemap_videotoolbox accepts every option Immich gives tonemapx (tonemap,
 # desat, p, t, m, r, peak, format) under the same names. Only the pixel format
@@ -234,8 +235,8 @@ if [[ "$HW_TONEMAP" == true && "$HW_DECODE" == true && "$USE_HW_ENCODER" == true
         N="${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
         TM="tonemap_videotoolbox=${BASH_REMATCH[5]}:format=nv12"
         if [[ -n "$N" ]]; then
-            SHORT="if(lt(iw\\,ih)\\,$N\\,trunc($N*iw/ih/2)*2)"
-            LONG="if(lt(iw\\,ih)\\,trunc($N*ih/iw/2)*2\\,$N)"
+            SHORT="if(lt(iw\\,ih)\\,$N\\,round($N*iw/ih/2)*2)"
+            LONG="if(lt(iw\\,ih)\\,round($N*ih/iw/2)*2\\,$N)"
             NEW_ARGS[$VF_INDEX]="scale_vt=w='$SHORT':h='$LONG',$TM"
         else
             NEW_ARGS[$VF_INDEX]="$TM"
