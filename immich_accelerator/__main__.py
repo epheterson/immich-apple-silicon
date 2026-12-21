@@ -8761,12 +8761,16 @@ ENCODING_SWITCHES = {
         "IMMICH_ACCEL_HW_AUDIO",
         "Encode audio with AudioToolbox",
     ),
+    "hardware-tonemap": (
+        "IMMICH_ACCEL_HW_TONEMAP",
+        "Scale and tone map HDR video on the GPU",
+    ),
 }
 
 # Switches that are off unless asked for, because they change output. Everything
 # else defaults on. Keeping the list here rather than in each reader means the
 # CLI, the app and the wrapper cannot disagree about what "unset" means.
-_DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO"}
+_DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO", "IMMICH_ACCEL_HW_TONEMAP"}
 
 # The positions on the one setting that matters: how far from Docker's output
 # this install is willing to move. Each names every switch, so a preset is a
@@ -8784,6 +8788,7 @@ ENCODING_PRESETS = {
         "IMMICH_ACCEL_HW_VIDEO": False,
         "IMMICH_ACCEL_HW_DECODE": False,
         "IMMICH_ACCEL_HW_AUDIO": False,
+        "IMMICH_ACCEL_HW_TONEMAP": False,
     },
     # Everything, including audio: this end means all of it. The cost is that
     # an install upgrading from before these settings existed has hardware
@@ -8793,6 +8798,7 @@ ENCODING_PRESETS = {
         "IMMICH_ACCEL_HW_VIDEO": True,
         "IMMICH_ACCEL_HW_DECODE": True,
         "IMMICH_ACCEL_HW_AUDIO": True,
+        "IMMICH_ACCEL_HW_TONEMAP": True,
     },
 }
 
@@ -8813,9 +8819,10 @@ PRESET_DETAIL = {
         "QuickLook. Most CPU."
     ),
     "hardware": (
-        "VideoToolbox for decoding, video and audio. Much less CPU. Video "
-        "looks identical to Docker's; audio and 10-bit thumbnails differ "
-        "byte for byte."
+        "VideoToolbox for decoding, video and audio, and HDR tone mapping on "
+        "the GPU. Much less CPU. SDR video looks identical to Docker's; HDR "
+        "video comes out slightly brighter, and audio and 10-bit thumbnails "
+        "differ byte for byte."
     ),
     "custom": "Some on, some off. Set below.",
 }

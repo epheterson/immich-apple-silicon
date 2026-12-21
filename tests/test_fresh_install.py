@@ -2677,6 +2677,115 @@ fs.createReadStream=input=>Readable.from((async function*(){
         assert not list(tmp_path.glob("iaa-heic-input-*"))
 
 
+# Immich 4.0's software HDR chain, as BaseConfig.getToneMapping writes it.
+TONEMAPX = (
+    "tonemapx=tonemap=hable:desat=0:p=bt709:t=bt709:m=bt709:r=pc:peak=100"
+    ":format=yuv420p"
+)
+
+
+class TestGpuToneMapping:
+    """HDR scale and tone mapping on the GPU, behind IMMICH_ACCEL_HW_TONEMAP.
+
+    With decode and encode on VideoToolbox, Immich's scale and tonemapx still
+    pull every frame back to the CPU. scale_vt and tonemap_videotoolbox keep
+    them in VideoToolbox memory.
+    """
+
+    ON = {"IMMICH_ACCEL_HW_TONEMAP": "1"}
+
+    def _run(self, tmp_path, args, env=None):
+        return TestHardwareEncodingCanBeTurnedOff()._run(tmp_path, args, env)
+
+    def _vf(self, out):
+        return out[out.index("-vf") + 1]
+
+    def test_off_by_default(self, tmp_path):
+        args = ["-i", "in.mov", "-c:v", "h264", "-vf", f"scale=-2:1080,{TONEMAPX}", "out.mp4"]
+        out = self._run(tmp_path, args)
+        assert self._vf(out) == f"scale=-2:1080,{TONEMAPX}"
+        assert "videotoolbox_vld" not in out
+
+    def test_scaled_chain_moves_to_the_gpu(self, tmp_path):
+        for scale in ("scale=-2:1080", "scale=1080:-2"):
+            args = ["-i", "in.mov", "-c:v", "h264", "-vf", f"{scale},{TONEMAPX}", "out.mp4"]
+            out = self._run(tmp_path, args, self.ON)
+            vf = self._vf(out)
+            # Shorter side of the stored frame to N, the other rounded to even,
+            # whichever way the source is rotated.
+            assert vf.startswith(
+                r"scale_vt=w='if(lt(iw\,ih)\,1080\,trunc(1080*iw/ih/2)*2)'"
+                r":h='if(lt(iw\,ih)\,trunc(1080*ih/iw/2)*2\,1080)',"
+            ), vf
+            assert vf.endswith(
+                ",tonemap_videotoolbox=tonemap=hable:desat=0:p=bt709:t=bt709"
+                ":m=bt709:r=pc:peak=100:format=nv12"
+            ), vf
+            assert out[:4] == [
+                "-hwaccel_output_format", "videotoolbox_vld", "-hwaccel", "videotoolbox",
+            ]
+
+    def test_unscaled_chain_is_just_the_tone_map(self, tmp_path):
+        args = ["-i", "in.mov", "-c:v", "h264", "-vf", TONEMAPX, "out.mp4"]
+        out = self._run(tmp_path, args, self.ON)
+        assert self._vf(out).startswith("tonemap_videotoolbox=tonemap=hable:")
+
+    def test_left_alone_without_hardware_decode_or_encode(self, tmp_path):
+        args = ["-i", "in.mov", "-c:v", "h264", "-vf", TONEMAPX, "out.mp4"]
+        for off in ("IMMICH_ACCEL_HW_DECODE", "IMMICH_ACCEL_HW_VIDEO"):
+            out = self._run(tmp_path, args, {**self.ON, off: "0"})
+            assert self._vf(out) == TONEMAPX, off
+            assert "videotoolbox_vld" not in out
+
+    def test_thumbnails_are_left_alone(self, tmp_path):
+        """No -c:v remap, so no hardware encoder to keep the frames for."""
+        args = ["-i", "in.mov", "-frames:v", "1", "-vf", f"scale=-2:250,{TONEMAPX}", "out.jpg"]
+        out = self._run(tmp_path, args, self.ON)
+        assert self._vf(out) == f"scale=-2:250,{TONEMAPX}"
+
+    def test_unknown_chains_pass_through(self, tmp_path):
+        for vf in (
+            "scale=-2:1080,format=yuv420p",
+            f"{TONEMAPX[:-len('yuv420p')]}yuv420p10le",
+            f"scale=1280:720,{TONEMAPX}",
+            f"fps=30,{TONEMAPX}",
+        ):
+            args = ["-i", "in.mov", "-c:v", "h264", "-vf", vf, "out.mp4"]
+            out = self._run(tmp_path, args, self.ON)
+            assert self._vf(out) == vf
+            assert "videotoolbox_vld" not in out
+
+    def test_falls_back_to_tonemapx_when_the_gpu_filters_fail(self, tmp_path):
+        """The fake ffmpeg fails whenever it is given the GPU chain, so the
+        only way to exit 0 is the retry with Immich's own filters."""
+        import os
+
+        fake = tmp_path / "ffmpeg"
+        fake.write_text(
+            '#!/bin/bash\n'
+            'printf "%s\\n" "$@" >> "$(dirname "$0")/calls"\n'
+            'for a in "$@"; do [[ "$a" == *tonemap_videotoolbox* ]] && exit 1; done\n'
+            'exit 0\n'
+        )
+        fake.chmod(0o755)
+        w = tmp_path / "w.sh"
+        w.write_text(
+            TestHardwareEncodingCanBeTurnedOff.WRAPPER.read_text().replace(
+                'REAL_FFMPEG="/opt/homebrew/bin/ffmpeg"', f'REAL_FFMPEG="{fake}"'
+            )
+        )
+        args = ["-i", "in.mov", "-c:v", "h264", "-vf", f"scale=-2:1080,{TONEMAPX}", "out.mp4"]
+        r = subprocess.run(
+            ["/bin/bash", str(w), *args],
+            capture_output=True, text=True, env={**os.environ, **self.ON},
+        )
+        assert r.returncode == 0, r.stderr
+        calls = (tmp_path / "calls").read_text()
+        assert calls.count("tonemap_videotoolbox") == 1
+        assert f"scale=-2:1080,{TONEMAPX}" in calls
+        assert "retrying with tonemapx" in r.stderr
+
+
 class TestHardwareEncodingCanBeTurnedOff:
     """Hardware encoding is a choice, not a law.
 
@@ -3021,12 +3130,16 @@ class TestEncodingSwitches:
             ["-i", "in.mov", "-c:a", "aac", "out.mp4"],
             "aac_at",
         ),
+        "IMMICH_ACCEL_HW_TONEMAP": (
+            ["-i", "in.mov", "-c:v", "h264", "-vf", TONEMAPX, "out.mp4"],
+            "videotoolbox_vld",
+        ),
     }
 
     # Which switches are off unless asked for. The truthiness rule inverts with
     # the default in both implementations, so an unrecognised value keeps the
     # safer position rather than flipping behaviour.
-    DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO"}
+    DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO", "IMMICH_ACCEL_HW_TONEMAP"}
 
     def test_every_switch_means_the_same_thing_to_the_cli_and_the_wrapper(
         self, tmp_path

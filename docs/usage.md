@@ -215,22 +215,23 @@ Up to 3 HEIC and RAW decodes run at once, set by `IMMICH_ACCELERATOR_HEIC_DECODE
 
 ### Hardware transcoding
 
-Three switches decide how much of transcoding runs on the video hardware rather than on the CPU. Settings shows them under Hardware Transcoding; the CLI sets the same values.
+Four switches decide how much of transcoding runs on the video hardware rather than on the CPU. Settings shows them under Hardware Transcoding; the CLI sets the same values.
 
 | Switch | Variable | Default | What it does |
 | ------ | -------- | ------- | ------------ |
 | Decoding | `IMMICH_ACCEL_HW_DECODE` | on | Decodes video, thumbnails and previews with VideoToolbox |
 | Video Encoding | `IMMICH_ACCEL_HW_VIDEO` | on | Encodes H.264 and HEVC with VideoToolbox |
 | Audio Encoding | `IMMICH_ACCEL_HW_AUDIO` | on for new installs, off for upgrades | Encodes AAC with AudioToolbox (`aac_at`) |
+| HDR Tone Mapping | `IMMICH_ACCEL_HW_TONEMAP` | on for new installs, off for upgrades | Scales and tone maps HDR video on the GPU (`scale_vt`, `tonemap_videotoolbox`) instead of the CPU. Needs Decoding and Video Encoding on |
 
 Set one at a time:
 
 ```bash
-immich-accelerator encoding                      # show all three
+immich-accelerator encoding                      # show all four
 immich-accelerator encoding hardware-video off
 ```
 
-Or move all three at once. **Software** turns everything off, which is exactly what Immich's own container does, so video and thumbnails come out byte for byte what Docker produces. **Hardware** turns everything on:
+Or move all four at once. **Software** turns everything off, which is exactly what Immich's own container does, so video and thumbnails come out byte for byte what Docker produces. **Hardware** turns everything on:
 
 ```bash
 immich-accelerator encoding preset software

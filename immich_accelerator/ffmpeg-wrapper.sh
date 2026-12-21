@@ -84,12 +84,22 @@ _off "${IMMICH_ACCEL_HW_DECODE:-1}" && HW_DECODE=false
 # from what Docker produces and that is only acceptable where it was asked for.
 HW_AUDIO=false
 _on "${IMMICH_ACCEL_HW_AUDIO:-0}" && HW_AUDIO=true
+# HDR tone mapping on the GPU. Off by default for the same reason as audio:
+# tonemap_videotoolbox is a different implementation from tonemapx, so the
+# pixels differ from Docker's (SSIM 0.94 against tonemapx on an iPhone HLG
+# clip). What it buys is the CPU: Immich's scale and tonemapx run in software,
+# so every 4K frame comes back from the decoder to be filtered on the CPU even
+# when decode and encode are on VideoToolbox. Measured on 5 s of 4K HLG: 11.1 s
+# of CPU with tonemapx, 0.6 s with scale_vt and tonemap_videotoolbox.
+HW_TONEMAP=false
+_on "${IMMICH_ACCEL_HW_TONEMAP:-0}" && HW_TONEMAP=true
 
 ARGS=("$@")
 USE_HW_ENCODER=false
 USE_HEVC=false
 HAS_HEVC_TAG=false
 HAS_GOP=false
+VF_INDEX=-1
 NEW_ARGS=()
 
 for ((i=0; i<${#ARGS[@]}; i++)); do
@@ -164,9 +174,13 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
     # Track if -tag:v is already specified (including stream-specific -tag:v:0 etc.)
     [[ "$arg" == -tag:v* ]] && HAS_HEVC_TAG=true
     [[ "$arg" == "-g" || "$arg" == -g:v* ]] && HAS_GOP=true
+    # Where the video filter's value will land in NEW_ARGS, for the tone
+    # mapping rewrite below.
+    [[ "$arg" == "-vf" ]] && VF_INDEX=$(( ${#NEW_ARGS[@]} + 1 ))
 
     NEW_ARGS+=("$arg")
 done
+
 
 # Immich only sends -g when a GOP size is set. Left out, libx264 and libx265
 # fall back to their own keyint of 250, but the VideoToolbox encoders have no
@@ -189,6 +203,47 @@ if [[ "$USE_HEVC" == true && "$HAS_HEVC_TAG" == false ]]; then
     NEW_ARGS=("${NEW_ARGS[@]:0:$((len-1))}" "-tag:v" "hvc1" "$LAST")
 fi
 
+# Move Immich's HDR filter chain onto the GPU. Only for a full transcode that
+# is already decoding and encoding on VideoToolbox, because the frames have to
+# stay in VideoToolbox memory from decoder to encoder for this to help.
+# Thumbnails are left alone: they send no -c:v, and a single frame gains
+# nothing.
+#
+# Immich's software chain is one of exactly two shapes:
+#   scale=N:-2,tonemapx=...   or   scale=-2:N,tonemapx=...
+#   tonemapx=...
+# Anything else is passed through untouched.
+#
+# scale_vt takes neither -2 nor autorotation. VideoToolbox frames skip
+# ffmpeg's autorotate, so the frame is in stored orientation and the rotation
+# stays as a display flag on the output, which is how the source carries it.
+# Immich's N is always the shorter side (getScaling picks the side by
+# orientation), so scale the stored frame's shorter side to N and compute the
+# other, rounded to even, which is what -2 means.
+#
+# tonemap_videotoolbox accepts every option Immich gives tonemapx (tonemap,
+# desat, p, t, m, r, peak, format) under the same names. Only the pixel format
+# changes: the GPU filter writes nv12, the 8-bit 4:2:0 layout VideoToolbox
+# uses, where tonemapx writes yuv420p.
+GPU_TONEMAP=false
+CPU_ARGS=("${NEW_ARGS[@]}")
+if [[ "$HW_TONEMAP" == true && "$HW_DECODE" == true && "$USE_HW_ENCODER" == true \
+      && $VF_INDEX -ge 0 && $VF_INDEX -lt ${#NEW_ARGS[@]} ]]; then
+    VF="${NEW_ARGS[$VF_INDEX]}"
+    if [[ "$VF" =~ ^(scale=(-2:([0-9]+)|([0-9]+):-2),)?tonemapx=([^,]*):format=yuv420p$ ]]; then
+        N="${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+        TM="tonemap_videotoolbox=${BASH_REMATCH[5]}:format=nv12"
+        if [[ -n "$N" ]]; then
+            SHORT="if(lt(iw\\,ih)\\,$N\\,trunc($N*iw/ih/2)*2)"
+            LONG="if(lt(iw\\,ih)\\,trunc($N*ih/iw/2)*2\\,$N)"
+            NEW_ARGS[$VF_INDEX]="scale_vt=w='$SHORT':h='$LONG',$TM"
+        else
+            NEW_ARGS[$VF_INDEX]="$TM"
+        fi
+        GPU_TONEMAP=true
+    fi
+fi
+
 # Decode with VideoToolbox on every call, not only the ones that remapped an
 # encoder. Immich sends no -c:v at all for thumbnail and preview jobs, so
 # tying hardware decode to the encoder remap left those decoding in software.
@@ -202,9 +257,12 @@ fi
 # who wants Docker's exact bytes needs a way to say so.
 if [[ "$HW_DECODE" == true ]]; then
     RUN_ARGS=(-hwaccel videotoolbox "${NEW_ARGS[@]}")
+    CPU_RUN_ARGS=(-hwaccel videotoolbox "${CPU_ARGS[@]}")
 else
     RUN_ARGS=("${NEW_ARGS[@]}")
 fi
+# The GPU filters need the decoded frames left in VideoToolbox memory.
+[[ "$GPU_TONEMAP" == true ]] && RUN_ARGS=(-hwaccel_output_format videotoolbox_vld "${RUN_ARGS[@]}")
 
 # Run ffmpeg with stderr captured, so the fallback below can tell a decoder
 # rejection (what it is for) from a broken file or bad arguments (what it must
@@ -224,6 +282,20 @@ wait "$FF_PID"
 STATUS=$?
 trap - TERM INT
 [[ $STATUS -eq 0 ]] && exit 0
+
+# A source VideoToolbox decodes but the Metal filters refuse still gets
+# transcoded: run Immich's own chain once before reporting the failure.
+# Not after a signal (status above 128), which means the job was cancelled.
+if [[ "$GPU_TONEMAP" == true && $STATUS -lt 128 ]]; then
+    echo "[immich-accelerator] GPU tone mapping failed; retrying with tonemapx" >&2
+    "$REAL_FFMPEG" "${CPU_RUN_ARGS[@]}" 2> >(tee "$FF_ERR" >&2) &
+    FF_PID=$!
+    trap 'kill -TERM "$FF_PID" 2>/dev/null' TERM INT
+    wait "$FF_PID"
+    STATUS=$?
+    trap - TERM INT
+    [[ $STATUS -eq 0 ]] && exit 0
+fi
 
 # ffmpeg's HEVC decoder can hard-reject a stream that macOS's AVFoundation
 # decodes fine (seen on real HDR10 phone clips; a stock Homebrew ffmpeg build

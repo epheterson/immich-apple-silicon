@@ -87,6 +87,7 @@ struct SettingsView: View {
     @State private var hardwareDecodeOn = true
     @State private var hardwareVideoOn = true
     @State private var hardwareAudioOn = false
+    @State private var hardwareTonemapOn = false
     @State private var applyingSwitch: String?
     @State private var encodingError: String?
     // Saved-but-not-live. A separate channel from encodingError on
@@ -227,6 +228,7 @@ struct SettingsView: View {
         hardwareDecodeOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_DECODE", config)
         hardwareVideoOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_VIDEO", config)
         hardwareAudioOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_AUDIO", config)
+        hardwareTonemapOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_TONEMAP", config)
         // Off the main thread: this shells out to brew, which on a cold cache
         // takes seconds, and the window must not wait on it to draw.
         Task { updatesBlocked = await Actions.brewRefusesTap() }
@@ -369,6 +371,8 @@ struct SettingsView: View {
                                    "Video Encoding", "H.264 and HEVC on VideoToolbox")
                     encodingToggle("hardware-audio", $hardwareAudioOn,
                                    "Audio Encoding", "AAC on AudioToolbox")
+                    encodingToggle("hardware-tonemap", $hardwareTonemapOn,
+                                   "HDR Tone Mapping", "Scale and tone map HDR video on the GPU")
                 }
 
                 compareSection
@@ -587,7 +591,7 @@ struct SettingsView: View {
          "Immich's own encoders. Byte for byte what Docker produces, except thumbnails for files ffmpeg cannot decode, which come from QuickLook. Most CPU."),
         ("custom", "Custom", "Some on, some off. Set below."),
         ("hardware", "Hardware",
-         "VideoToolbox for decoding, video and audio. Much less CPU. Video looks identical to Docker's; audio and 10-bit thumbnails differ byte for byte."),
+         "VideoToolbox for decoding, video and audio, and HDR tone mapping on the GPU. Much less CPU. SDR video looks identical to Docker's; HDR video comes out slightly brighter, and audio and 10-bit thumbnails differ byte for byte."),
     ]
 
     /// The positions to show, in control order. The control and the
@@ -670,6 +674,7 @@ struct SettingsView: View {
         hardwareDecodeOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_DECODE", config)
         hardwareVideoOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_VIDEO", config)
         hardwareAudioOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_AUDIO", config)
+        hardwareTonemapOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_TONEMAP", config)
         savedEngine = (config["ml_engine"] as? String) ?? "native"
         engine = savedEngine
     }
