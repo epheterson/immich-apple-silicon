@@ -8761,12 +8761,17 @@ ENCODING_SWITCHES = {
         "IMMICH_ACCEL_HW_AUDIO",
         "Encode audio with AudioToolbox",
     ),
+    "hardware-tonemap": (
+        "IMMICH_ACCEL_HW_TONEMAP",
+        "Tone map HDR video on the GPU (much less CPU; looks slightly "
+        "different from Docker)",
+    ),
 }
 
 # Switches that are off unless asked for, because they change output. Everything
 # else defaults on. Keeping the list here rather than in each reader means the
 # CLI, the app and the wrapper cannot disagree about what "unset" means.
-_DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO"}
+_DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO", "IMMICH_ACCEL_HW_TONEMAP"}
 
 # The positions on the one setting that matters: how far from Docker's output
 # this install is willing to move. Each names every switch, so a preset is a
@@ -8784,8 +8789,9 @@ ENCODING_PRESETS = {
         "IMMICH_ACCEL_HW_VIDEO": False,
         "IMMICH_ACCEL_HW_DECODE": False,
         "IMMICH_ACCEL_HW_AUDIO": False,
+        "IMMICH_ACCEL_HW_TONEMAP": False,
     },
-    # Everything, including audio: this end means all of it. The cost is that
+    # Everything but tone mapping, including audio. The cost is that
     # an install upgrading from before these settings existed has hardware
     # video without hardware audio, so it reads as custom until someone picks
     # an end. That is true rather than tidy, and one click fixes it.
@@ -8793,6 +8799,10 @@ ENCODING_PRESETS = {
         "IMMICH_ACCEL_HW_VIDEO": True,
         "IMMICH_ACCEL_HW_DECODE": True,
         "IMMICH_ACCEL_HW_AUDIO": True,
+        # Off even here. GPU tone mapping is the one switch whose difference
+        # you can see (#228), and this end promises video that looks like
+        # Docker's. Turning it on reads as Custom, which is the truth.
+        "IMMICH_ACCEL_HW_TONEMAP": False,
     },
 }
 
