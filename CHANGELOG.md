@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.21.0 - 2026-12-21
+
+### Added
+- **HDR tone mapping on the GPU, off by default.** `immich-accelerator encoding hardware-tonemap on`, or HDR Tone Mapping in Settings, scales and tone maps HDR video with VideoToolbox instead of on the CPU: 7 to 12 times less CPU on iPhone HLG clips, as fast or faster. HDR videos look close to Docker's but not identical (SSIM 0.93 to 0.99), so neither preset turns it on. Thanks @tilianb for the measurements and the filter chain (#228).
+
 ## 1.20.1 - 2026-12-20
 
 ### Fixed
