@@ -373,7 +373,7 @@ struct SettingsView: View {
                                    "Audio Encoding", "AAC on AudioToolbox")
                     encodingToggle("hardware-tonemap", $hardwareTonemapOn,
                                    "HDR Tone Mapping",
-                                   "On the GPU. Much less CPU, but HDR videos look slightly different from Docker's")
+                                   "On the GPU. May vary slightly from Immich")
                 }
 
                 compareSection
