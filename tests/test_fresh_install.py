@@ -3153,6 +3153,7 @@ class TestGpuTonemap:
             "scale=1280:720," + self.TONEMAPX,
             self.TONEMAPX + ",format=yuv420p",
             "tonemapx=tonemap=hable:unknown=1",
+            self.TONEMAPX.replace("yuv420p", "yuv444p"),
         ):
             _, calls = self._run(tmp_path, self._transcode(vf), env=self.ON)
             assert "videotoolbox_vld" not in calls[-1], vf
@@ -3376,6 +3377,13 @@ class TestFfmpegWrapperQuickLookFallback:
             f"a width-only request must not also constrain the height: "
             f"{received}"
         )
+
+    def test_the_fallback_waits_for_ffmpegs_whole_error_output(self, tmp_path):
+        """ffmpeg can exit before tee has written its last line, and the
+        fallback reads that file to decide whether the decoder gave up. A slow
+        tee stands in for a busy machine."""
+        self._bash_stub(tmp_path / "tee", 'sleep 1\nexec /usr/bin/tee "$@"\n')
+        assert self._vips_argv_for(tmp_path, "640:-2")[3] == "640"
 
     def test_successful_ffmpeg_call_passes_through_unchanged(self, tmp_path):
         ffmpeg = tmp_path / "ffmpeg"

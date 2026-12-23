@@ -22,7 +22,7 @@ An install that existed before this setting is left exactly as it was.
 
 ### HDR tone mapping on the GPU (off by default)
 
-With `hardware-tonemap` on, HDR video is scaled and tone mapped by VideoToolbox (`scale_vt`, `tonemap_videotoolbox`) instead of Immich's `tonemapx`. It is the one hardware option whose difference is visible: measured on iPhone HLG clips before encoding, SSIM against Immich's own tone mapping was 0.984 to 0.990 on everyday footage and 0.934 on a night concert, a touch brighter in dark scenes. It uses 7 to 12 times less CPU. Neither preset turns it on.
+With `hardware-tonemap` on, and hardware decoding and video encoding on too, HDR video transcodes are scaled and tone mapped by VideoToolbox (`scale_vt`, `tonemap_videotoolbox`) instead of Immich's `tonemapx`. Thumbnails still use `tonemapx`, and so does any file the GPU can't handle. It is the one hardware option whose difference is visible: measured on iPhone HLG clips before encoding, SSIM against Immich's own tone mapping was 0.984 to 0.990 on everyday footage and 0.934 on a night concert, a touch brighter in dark scenes. It uses 7 to 12 times less CPU. Neither preset turns it on.
 
 ## What this means in practice
 

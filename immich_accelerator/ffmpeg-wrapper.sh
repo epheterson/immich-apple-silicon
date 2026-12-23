@@ -134,7 +134,7 @@ _vt_filters() {
     local IFS=:
     for opt in $tonemap; do
         case "$opt" in
-            format=*) ;;
+            format=yuv420p) ;;
             tonemap=*|desat=*|p=*|t=*|m=*|r=*|peak=*|param=*) opts+=("$opt") ;;
             *) return 1 ;;
         esac
@@ -296,15 +296,22 @@ fi
 # and the wrapper's tests run on Linux in CI even though it only ever
 # executes on macOS.
 FF_ERR=$(mktemp "${TMPDIR:-/tmp}/immich-ffmpeg-err.XXXXXX")
-cleanup() { rm -f "$FF_ERR"; [[ -n "${QL_DIR:-}" ]] && rm -rf "$QL_DIR"; }
+cleanup() { rm -f "$FF_ERR" "$FF_ERR.pipe"; [[ -n "${QL_DIR:-}" ]] && rm -rf "$QL_DIR"; }
 trap cleanup EXIT
 CANCELLED=false
+# A named pipe rather than 2> >(tee ...), so tee can be waited for: ffmpeg can
+# exit before its last line reaches the file, and the fallback below then
+# misses the decode error it is looking for.
+mkfifo "$FF_ERR.pipe"
 _run() {
-    "$REAL_FFMPEG" "$@" 2> >(tee "$FF_ERR" >&2) &
+    tee "$FF_ERR" < "$FF_ERR.pipe" >&2 &
+    local tee_pid=$!
+    "$REAL_FFMPEG" "$@" 2> "$FF_ERR.pipe" &
     FF_PID=$!
     trap 'CANCELLED=true; kill -TERM "$FF_PID" 2>/dev/null' TERM INT
     wait "$FF_PID"
     STATUS=$?
+    wait "$tee_pid"
     trap - TERM INT
 }
 _run "${RUN_ARGS[@]}"

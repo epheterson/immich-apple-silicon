@@ -5,6 +5,9 @@
 ### Added
 - **HDR tone mapping on the GPU, off by default.** `immich-accelerator encoding hardware-tonemap on`, or HDR Tone Mapping in Settings, scales and tone maps HDR video with VideoToolbox instead of on the CPU: 7 to 12 times less CPU on iPhone HLG clips, as fast or faster. HDR videos look close to Docker's but not identical (the tone mapping alone is SSIM 0.93 to 0.99 against Immich's), so neither preset turns it on. Thanks @tilianb for the measurements and the filter chain (#228).
 
+### Fixed
+- **Thumbnails that ffmpeg can't decode no longer miss the QuickLook fallback on a busy Mac.** The wrapper could check ffmpeg's errors before they were fully written.
+
 ## 1.20.1 - 2026-12-20
 
 ### Fixed
