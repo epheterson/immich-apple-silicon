@@ -81,7 +81,7 @@ Docker, anywhere (unmodified)       Spare Mac (ML compute only)
 
 ## Requirements
 
-- macOS on Apple Silicon (M1/M2/M3/M4)
+- macOS 15 or later on Apple Silicon (M1 or later)
 - [Homebrew](https://brew.sh)
 
 That's it. Setup installs everything else (Docker, Node.js, ffmpeg, ML dependencies).
