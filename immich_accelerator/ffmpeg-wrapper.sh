@@ -3,7 +3,8 @@
 #
 # Remaps software encoders to VideoToolbox hardware encoders, and requests
 # VideoToolbox decode for every input.
-# Uses jellyfin-ffmpeg which has tonemapx natively — no filter remapping needed.
+# Uses jellyfin-ffmpeg, which has tonemapx natively, so filters are only
+# remapped when GPU tone mapping is asked for.
 #
 # Immich doesn't support 'videotoolbox' as an accel option, so this wrapper
 # remaps software encoder requests to VideoToolbox hardware equivalents.
