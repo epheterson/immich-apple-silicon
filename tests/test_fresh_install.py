@@ -2389,14 +2389,14 @@ const fake = () => {
         NAS. Verify two decodes issued at the same time never overlap."""
         node = self._node_or_skip()
         self._fake_sharp(tmp_path)
-        lock_dir = tmp_path / "running.lock"
+        lock = tmp_path / "running.lock"
         violations = tmp_path / "violations"
         vips = tmp_path / "vips_stub.sh"
         self._stub(
             vips,
-            f'if ! mkdir "{lock_dir}" 2>/dev/null; then echo overlap >> "{violations}"; fi\n'
+            f'if ! (set -C; : > "{lock}") 2>/dev/null; then echo overlap >> "{violations}"; fi\n'
             "sleep 0.15\n"
-            f'rmdir "{lock_dir}"\n' + self._TIFF,
+            f'rm -f "{lock}"\n' + self._TIFF,
         )
         result = self._run_two_concurrently(
             tmp_path, node, vips, {"IMMICH_ACCELERATOR_HEIC_DECODE_CONCURRENCY": "1"}
@@ -2423,11 +2423,13 @@ const fake = () => {
         # taken is how many ran at once. It holds its slot until three
         # decodes have started (or 5s pass), so a slow runner can't let one
         # finish before the third starts; with fewer allowed, the wait times
-        # out and the assertion below still fails.
+        # out and the assertion below still fails. Slots are claimed with
+        # noclobber, not mkdir: on Ubuntu 26.04 runners two decoders at once
+        # have both been told they made the same directory.
         self._stub(
             vips,
             "for i in 1 2 3 4; do\n"
-            f'  if mkdir "{slots}/$i" 2>/dev/null; then s=$i; break; fi\n'
+            f'  if (set -C; : > "{slots}/$i") 2>/dev/null; then s=$i; break; fi\n'
             "done\n"
             f'echo "$s" >> "{used}"\n'
             "n=0\n"
@@ -2437,7 +2439,7 @@ const fake = () => {
             # Hold on a little after the third starts, so a fourth that a
             # wrong limit admits is still running alongside them.
             "sleep 0.3\n"
-            f'rmdir "{slots}/$s"\n' + self._TIFF,
+            f'rm -f "{slots}/$s"\n' + self._TIFF,
         )
         files = []
         for name in "abcd":
