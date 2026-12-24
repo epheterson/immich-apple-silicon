@@ -134,7 +134,7 @@ jobs:
       contents: read
       issues: write # open or update the tracking issue
     env:
-      MLX_PINNED: "0.32.5" # the pinned mlx (ml/requirements.txt); nag only for something newer
+      MLX_PINNED: "0.33.0" # the pinned mlx (ml/requirements.txt); nag only for something newer
       MLX_TITLE: "A newer mlx is available, gate-test it and move the pin"
     steps:
       - name: Check PyPI for mlx newer than the latest known-bad

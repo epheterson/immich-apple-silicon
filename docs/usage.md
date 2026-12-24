@@ -215,22 +215,23 @@ Up to 3 HEIC and RAW decodes run at once, set by `IMMICH_ACCELERATOR_HEIC_DECODE
 
 ### Hardware transcoding
 
-Three switches decide how much of transcoding runs on the video hardware rather than on the CPU. Settings shows them under Hardware Transcoding; the CLI sets the same values.
+Four switches decide how much of transcoding runs on the video hardware rather than on the CPU. Settings shows them under Hardware Transcoding; the CLI sets the same values.
 
 | Switch | Variable | Default | What it does |
 | ------ | -------- | ------- | ------------ |
 | Decoding | `IMMICH_ACCEL_HW_DECODE` | on | Decodes video, thumbnails and previews with VideoToolbox |
 | Video Encoding | `IMMICH_ACCEL_HW_VIDEO` | on | Encodes H.264 and HEVC with VideoToolbox |
 | Audio Encoding | `IMMICH_ACCEL_HW_AUDIO` | on for new installs, off for upgrades | Encodes AAC with AudioToolbox (`aac_at`) |
+| HDR Tone Mapping | `IMMICH_ACCEL_HW_TONEMAP` | off | Scales and tone maps HDR video on the GPU when Decoding and Video Encoding are on |
 
 Set one at a time:
 
 ```bash
-immich-accelerator encoding                      # show all three
+immich-accelerator encoding                      # show all four
 immich-accelerator encoding hardware-video off
 ```
 
-Or move all three at once. **Software** turns everything off, which is exactly what Immich's own container does, so video and thumbnails come out byte for byte what Docker produces. **Hardware** turns everything on:
+Or move them all at once. **Software** turns everything off, which is exactly what Immich's own container does, so video and thumbnails come out byte for byte what Docker produces. **Hardware** turns everything on except HDR tone mapping:
 
 ```bash
 immich-accelerator encoding preset software
@@ -240,6 +241,12 @@ immich-accelerator encoding preset hardware
 Any other combination is a valid place to be, and both Settings and the CLI call it Custom.
 
 One exception, in either position: if ffmpeg cannot decode a file at all, the wrapper falls back to QuickLook for that one thumbnail, so it did not come from ffmpeg and Docker on the same file would either produce a different thumbnail or fail outright. Nothing turns that off, because the alternative is no thumbnail. It is reached only when ffmpeg rejects the stream outright, which in practice means some HDR10 phone footage.
+
+HDR tone mapping is off in both positions, and turning it on reads as Custom. It is the one switch whose difference you can see: HDR videos come out close to Docker's but not the same, a touch brighter in dark scenes. Measured on iPhone HLG clips against Immich's own tone mapping, before encoding, SSIM was 0.984 to 0.990 on everyday footage and 0.934 on a night concert. What it buys is the CPU: Immich's filters otherwise copy every frame back from the GPU to scale and tone map it in software. On the same clips it used 7 to 12 times less CPU, finished as fast or faster, and made files about 10% smaller. If VideoToolbox can't handle a file, it is transcoded the usual way.
+
+```bash
+immich-accelerator encoding hardware-tonemap on
+```
 
 Audio is the one switch that is off for anyone upgrading. `aac_at` is faster and uses about a third less CPU, but the bytes differ from Docker's, so an existing install is never moved onto it without being asked. A new install starts at Hardware.
 

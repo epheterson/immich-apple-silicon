@@ -3021,12 +3021,18 @@ class TestEncodingSwitches:
             ["-i", "in.mov", "-c:a", "aac", "out.mp4"],
             "aac_at",
         ),
+        "IMMICH_ACCEL_HW_TONEMAP": (
+            ["-i", "in.mov", "-c:v", "h264", "-vf",
+             "scale=-2:720,tonemapx=tonemap=hable:desat=0:format=yuv420p",
+             "out.mp4"],
+            "videotoolbox_vld",
+        ),
     }
 
     # Which switches are off unless asked for. The truthiness rule inverts with
     # the default in both implementations, so an unrecognised value keeps the
     # safer position rather than flipping behaviour.
-    DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO"}
+    DEFAULT_OFF = {"IMMICH_ACCEL_HW_AUDIO", "IMMICH_ACCEL_HW_TONEMAP"}
 
     def test_every_switch_means_the_same_thing_to_the_cli_and_the_wrapper(
         self, tmp_path
@@ -3056,6 +3062,143 @@ class TestEncodingSwitches:
                     f"{'on' if python_says_on else 'off'} but the wrapper says "
                     f"{'on' if wrapper_says_on else 'off'}"
                 )
+
+
+class TestGpuTonemap:
+    """HDR tone mapping on the GPU (#228): Immich's scale + tonemapx chain
+    becomes scale_vt + tonemap_videotoolbox, only when asked for, only for a
+    VideoToolbox encode with hardware decode, and a failed GPU run is retried
+    the old way. Output quality is measured on real footage on the Mini; these
+    pin the argument handling."""
+
+    WRAPPER = REPO_ROOT / "immich_accelerator" / "ffmpeg-wrapper.sh"
+    TONEMAPX = (
+        "tonemapx=tonemap=hable:desat=0:p=bt709:t=bt709:m=bt709:r=pc:"
+        "peak=100:format=yuv420p"
+    )
+    ON = {"IMMICH_ACCEL_HW_TONEMAP": "1"}
+
+    def _run(self, tmp_path, args, env=None, ffmpeg_body=None):
+        import os
+
+        log = tmp_path / "calls"
+        fake = tmp_path / "ffmpeg"
+        fake.write_text(
+            "#!/bin/bash\n"
+            f'printf "%s\\n" "$@" > "{tmp_path}/last"\n'
+            f'printf "%s\\n" "$*" >> "{log}"\n'
+            + (ffmpeg_body or "exit 0\n")
+        )
+        fake.chmod(0o755)
+        w = tmp_path / "w.sh"
+        w.write_text(
+            self.WRAPPER.read_text().replace(
+                'REAL_FFMPEG="/opt/homebrew/bin/ffmpeg"', f'REAL_FFMPEG="{fake}"'
+            )
+        )
+        w.chmod(0o755)
+        r = subprocess.run(
+            ["/bin/bash", str(w), *args],
+            capture_output=True,
+            text=True,
+            env={**os.environ, **(env or {})},
+        )
+        calls = log.read_text().splitlines() if log.exists() else []
+        return r, calls
+
+    def _transcode(self, vf):
+        return ["-i", "in.mov", "-c:v", "h264", "-crf", "23", "-vf", vf, "out.mp4"]
+
+    def test_off_by_default(self, tmp_path):
+        _, calls = self._run(tmp_path, self._transcode(f"scale=-2:720,{self.TONEMAPX}"))
+        assert len(calls) == 1
+        assert "tonemapx" in calls[0] and "videotoolbox_vld" not in calls[0]
+
+    def test_rewrites_immichs_chain(self, tmp_path):
+        r, calls = self._run(
+            tmp_path, self._transcode(f"scale=-2:720,{self.TONEMAPX}"), env=self.ON
+        )
+        assert r.returncode == 0 and len(calls) == 1
+        args = (tmp_path / "last").read_text().splitlines()
+        assert args[:4] == [
+            "-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld",
+        ]
+        vf = args[args.index("-vf") + 1]
+        assert vf == (
+            r"scale_vt=w=if(gte(iw\,ih)\,round(720*iw/ih/2)*2\,720)"
+            r":h=if(gte(iw\,ih)\,720\,round(720*ih/iw/2)*2),"
+            "tonemap_videotoolbox=tonemap=hable:desat=0:p=bt709:t=bt709:m=bt709:"
+            "r=pc:peak=100:tonemap_mode=max:apply_dovi=0:format=nv12"
+        )
+
+    def test_vertical_scale_means_the_same_short_side(self, tmp_path):
+        """720:-2 (a rotated phone clip, upright) and -2:720 both mean "short
+        side 720": VideoToolbox frames are not autorotated, so the stored
+        orientation decides which side that is."""
+        _, calls = self._run(
+            tmp_path, self._transcode(f"scale=720:-2,{self.TONEMAPX}"), env=self.ON
+        )
+        _, calls = self._run(
+            tmp_path, self._transcode(f"scale=-2:720,{self.TONEMAPX}"), env=self.ON
+        )
+        assert len(calls) == 2 and calls[0] == calls[1]
+
+    def test_tonemap_without_scale(self, tmp_path):
+        _, calls = self._run(tmp_path, self._transcode(self.TONEMAPX), env=self.ON)
+        assert "-vf tonemap_videotoolbox=" in calls[0] and "scale_vt" not in calls[0]
+
+    def test_anything_else_is_left_alone(self, tmp_path):
+        for vf in (
+            "scale=-2:720,format=yuv420p",
+            "scale=1280:720," + self.TONEMAPX,
+            self.TONEMAPX + ",format=yuv420p",
+            "tonemapx=tonemap=hable:unknown=1",
+            self.TONEMAPX.replace("yuv420p", "yuv444p"),
+        ):
+            _, calls = self._run(tmp_path, self._transcode(vf), env=self.ON)
+            assert "videotoolbox_vld" not in calls[-1], vf
+            assert f"-vf {vf} " in calls[-1], vf
+
+    def test_needs_hardware_decode_and_encode(self, tmp_path):
+        for off in ("IMMICH_ACCEL_HW_DECODE", "IMMICH_ACCEL_HW_VIDEO"):
+            _, calls = self._run(
+                tmp_path,
+                self._transcode(f"scale=-2:720,{self.TONEMAPX}"),
+                env={**self.ON, off: "0"},
+            )
+            assert "videotoolbox_vld" not in calls[-1] and "tonemapx" in calls[-1], off
+
+    def test_thumbnails_are_not_touched(self, tmp_path):
+        _, calls = self._run(
+            tmp_path,
+            ["-i", "in.mov", "-frames:v", "1", "-vf",
+             f"scale=-2:250,{self.TONEMAPX}", "out.jpg"],
+            env=self.ON,
+        )
+        assert "videotoolbox_vld" not in calls[0]
+
+    def test_a_failed_gpu_run_is_retried_the_old_way(self, tmp_path):
+        r, calls = self._run(
+            tmp_path,
+            self._transcode(f"scale=-2:720,{self.TONEMAPX}"),
+            env=self.ON,
+            ffmpeg_body='[[ "$*" == *videotoolbox_vld* ]] && exit 1\nexit 0\n',
+        )
+        assert r.returncode == 0
+        assert len(calls) == 2
+        assert "videotoolbox_vld" in calls[0]
+        assert "videotoolbox_vld" not in calls[1] and "tonemapx" in calls[1]
+        assert calls[1].startswith("-hwaccel videotoolbox -i in.mov")
+        assert "retrying with Immich's own filters" in r.stderr
+
+    def test_a_failure_both_ways_reports_the_failure(self, tmp_path):
+        r, calls = self._run(
+            tmp_path,
+            self._transcode(f"scale=-2:720,{self.TONEMAPX}"),
+            env=self.ON,
+            ffmpeg_body="exit 3\n",
+        )
+        assert r.returncode == 3 and len(calls) == 2
 
 
 class TestFfmpegWrapperQuickLookFallback:
@@ -3234,6 +3377,13 @@ class TestFfmpegWrapperQuickLookFallback:
             f"a width-only request must not also constrain the height: "
             f"{received}"
         )
+
+    def test_the_fallback_waits_for_ffmpegs_whole_error_output(self, tmp_path):
+        """ffmpeg can exit before tee has written its last line, and the
+        fallback reads that file to decide whether the decoder gave up. A slow
+        tee stands in for a busy machine."""
+        self._bash_stub(tmp_path / "tee", 'sleep 1\nexec /usr/bin/tee "$@"\n')
+        assert self._vips_argv_for(tmp_path, "640:-2")[3] == "640"
 
     def test_successful_ffmpeg_call_passes_through_unchanged(self, tmp_path):
         ffmpeg = tmp_path / "ffmpeg"

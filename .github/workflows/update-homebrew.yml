@@ -259,7 +259,7 @@ jobs:
                 <title>Version ${VERSION}</title>
                 <sparkle:version>${VERSION}</sparkle:version>
                 <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
-                <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+                <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
                 <pubDate>$(date -u +"%a, %d %b %Y %H:%M:%S +0000")</pubDate>
                 <enclosure url="${DL}" sparkle:version="${VERSION}" sparkle:shortVersionString="${VERSION}" length="${LENGTH}" type="application/octet-stream" sparkle:edSignature="${ED_SIG}" />
               </item>
@@ -422,7 +422,7 @@ jobs:
             desc "Menu-bar status and controls for Immich Accelerator"
             homepage "https://github.com/${REPO}"
 
-            depends_on macos: :sonoma
+            depends_on macos: :sequoia
 
             app "Immich Accelerator.app", target: "#{Dir.home}/Applications/Immich Accelerator.app"
           CASK

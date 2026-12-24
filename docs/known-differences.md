@@ -1,6 +1,6 @@
 # Known differences from Docker
 
-The native worker runs Immich's unmodified code, against the same jellyfin-ffmpeg binary and the same libvips Docker uses. Most of the differences are in the ML service, which uses Apple-native frameworks instead of ONNX Runtime. The rest are the three places where hardware acceleration changes the bytes: VideoToolbox video encoding, 10-bit hardware decode, and AudioToolbox audio. All of them are in the table below.
+The native worker runs Immich's unmodified code, against the same jellyfin-ffmpeg binary and the same libvips Docker uses. Most of the differences are in the ML service, which uses Apple-native frameworks instead of ONNX Runtime. The rest are the places where hardware acceleration changes the bytes: VideoToolbox video encoding, 10-bit hardware decode, AudioToolbox audio, and GPU tone mapping of HDR video if you turn it on. All of them are below.
 
 | Area | Docker | Native (Accelerator) | Impact |
 |------|--------|---------------------|--------|
@@ -19,6 +19,10 @@ The native worker runs Immich's unmodified code, against the same jellyfin-ffmpe
 A new install starts at the Hardware position, which encodes audio with AudioToolbox (`aac_at`) rather than ffmpeg's own AAC encoder. It is faster and uses about a third less CPU, and the result is still AAC, but the bytes are not identical to Docker's. Switch the position to Software in Settings, or run `immich-accelerator encoding preset software`, if you need audio that matches byte for byte.
 
 An install that existed before this setting is left exactly as it was.
+
+### HDR tone mapping on the GPU (off by default)
+
+With `hardware-tonemap` on, and hardware decoding and video encoding on too, HDR video transcodes are scaled and tone mapped by VideoToolbox (`scale_vt`, `tonemap_videotoolbox`) instead of Immich's `tonemapx`. Thumbnails still use `tonemapx`, and so does any file the GPU can't handle. It is the one hardware option whose difference is visible: measured on iPhone HLG clips before encoding, SSIM against Immich's own tone mapping was 0.984 to 0.990 on everyday footage and 0.934 on a night concert, a touch brighter in dark scenes. It uses 7 to 12 times less CPU. Neither preset turns it on.
 
 ## What this means in practice
 

@@ -3,7 +3,8 @@
 #
 # Remaps software encoders to VideoToolbox hardware encoders, and requests
 # VideoToolbox decode for every input.
-# Uses jellyfin-ffmpeg which has tonemapx natively — no filter remapping needed.
+# Uses jellyfin-ffmpeg, which has tonemapx natively, so filters are only
+# remapped when GPU tone mapping is asked for.
 #
 # Immich doesn't support 'videotoolbox' as an accel option, so this wrapper
 # remaps software encoder requests to VideoToolbox hardware equivalents.
@@ -84,6 +85,63 @@ _off "${IMMICH_ACCEL_HW_DECODE:-1}" && HW_DECODE=false
 # from what Docker produces and that is only acceptable where it was asked for.
 HW_AUDIO=false
 _on "${IMMICH_ACCEL_HW_AUDIO:-0}" && HW_AUDIO=true
+# HDR tone mapping on the GPU (#228). Off by default and in neither preset: it
+# is the one switch whose output you can see differs from Docker's. Measured
+# on four iPhone HLG clips against Immich's tonemapx: SSIM 0.984-0.990 on
+# daylight footage, 0.934 on a night concert. What it buys is the CPU: the
+# filters otherwise pull every decoded frame back off the GPU to scale and
+# tone map it in software.
+HW_TONEMAP=false
+_on "${IMMICH_ACCEL_HW_TONEMAP:-0}" && HW_TONEMAP=true
+
+# Immich's software filter chain, as its VideoToolbox equivalent, or failure
+# for anything not exactly what Immich builds. Immich sends
+# `scale=N:-2` or `scale=-2:N` (N being the short side, in display
+# orientation) followed by `tonemapx=...`, or tonemapx alone.
+#
+# The scale becomes an expression on the short side rather than a fixed size,
+# because VideoToolbox frames skip ffmpeg's autorotate: a phone clip stored
+# 1920x1080 with a 90 degree rotation arrives unrotated, and Immich's 720:-2
+# (720 wide, upright) has to become 1280x720 here. Scaling the short side to
+# N is right either way, and the rotation flag carries through to the output.
+# scale_vt does not take -2, so the long side is rounded to even the way
+# ffmpeg's own -2 does it.
+#
+# tonemap_mode=max and apply_dovi=0 are what came closest to tonemapx on real
+# footage; the filter's own defaults (itp, Dolby Vision applied) were visibly
+# brighter, which is what the original report saw.
+_vt_filters() {
+    local vf=$1 scale="" tonemap n out="" opt
+    local -a opts=()
+    if [[ "$vf" == scale=*,tonemapx=* ]]; then
+        scale=${vf%%,*}; scale=${scale#scale=}; tonemap=${vf#*,}
+    elif [[ "$vf" == tonemapx=* ]]; then
+        tonemap=$vf
+    else
+        return 1
+    fi
+    [[ "$tonemap" == *,* ]] && return 1
+    tonemap=${tonemap#tonemapx=}
+    if [[ -n "$scale" ]]; then
+        if [[ "$scale" =~ ^-2:([0-9]+)$ || "$scale" =~ ^([0-9]+):-2$ ]]; then
+            n=${BASH_REMATCH[1]}
+        else
+            return 1
+        fi
+        out="scale_vt=w=if(gte(iw\\,ih)\\,round($n*iw/ih/2)*2\\,$n)"
+        out+=":h=if(gte(iw\\,ih)\\,$n\\,round($n*ih/iw/2)*2),"
+    fi
+    local IFS=:
+    for opt in $tonemap; do
+        case "$opt" in
+            format=yuv420p) ;;
+            tonemap=*|desat=*|p=*|t=*|m=*|r=*|peak=*|param=*) opts+=("$opt") ;;
+            *) return 1 ;;
+        esac
+    done
+    (( ${#opts[@]} )) || return 1
+    printf '%s' "${out}tonemap_videotoolbox=${opts[*]}:tonemap_mode=max:apply_dovi=0:format=nv12"
+}
 
 ARGS=("$@")
 USE_HW_ENCODER=false
@@ -206,6 +264,29 @@ else
     RUN_ARGS=("${NEW_ARGS[@]}")
 fi
 
+# GPU tone mapping needs all three: frames decoded on the GPU, kept there
+# (videotoolbox_vld), and a VideoToolbox encoder to take them. Thumbnails never
+# qualify, since they are not a VideoToolbox encode. Only Immich's exact chain
+# is rewritten; anything else runs as it would have. If the GPU run fails, for
+# example because VideoToolbox could not decode the file and ffmpeg fell back
+# to software frames that scale_vt cannot take, the file is retried as before.
+GPU_TONEMAP=false
+if [[ "$HW_TONEMAP" == true && "$HW_DECODE" == true && "$USE_HW_ENCODER" == true ]]; then
+    GPU_ARGS=("${NEW_ARGS[@]}")
+    for ((i=0; i<${#GPU_ARGS[@]}-1; i++)); do
+        [[ "${GPU_ARGS[$i]}" == "-vf" || "${GPU_ARGS[$i]}" == "-filter:v" ]] || continue
+        if vt=$(_vt_filters "${GPU_ARGS[$((i+1))]}"); then
+            GPU_ARGS[$((i+1))]=$vt
+            GPU_TONEMAP=true
+        fi
+        break
+    done
+    if [[ "$GPU_TONEMAP" == true ]]; then
+        FALLBACK_ARGS=("${RUN_ARGS[@]}")
+        RUN_ARGS=(-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld "${GPU_ARGS[@]}")
+    fi
+fi
+
 # Run ffmpeg with stderr captured, so the fallback below can tell a decoder
 # rejection (what it is for) from a broken file or bad arguments (what it must
 # not paper over). The wrapper is the parent rather than exec'ing, because it
@@ -215,14 +296,29 @@ fi
 # and the wrapper's tests run on Linux in CI even though it only ever
 # executes on macOS.
 FF_ERR=$(mktemp "${TMPDIR:-/tmp}/immich-ffmpeg-err.XXXXXX")
-cleanup() { rm -f "$FF_ERR"; [[ -n "${QL_DIR:-}" ]] && rm -rf "$QL_DIR"; }
+cleanup() { rm -f "$FF_ERR" "$FF_ERR.pipe"; [[ -n "${QL_DIR:-}" ]] && rm -rf "$QL_DIR"; }
 trap cleanup EXIT
-"$REAL_FFMPEG" "${RUN_ARGS[@]}" 2> >(tee "$FF_ERR" >&2) &
-FF_PID=$!
-trap 'kill -TERM "$FF_PID" 2>/dev/null' TERM INT
-wait "$FF_PID"
-STATUS=$?
-trap - TERM INT
+CANCELLED=false
+# A named pipe rather than 2> >(tee ...), so tee can be waited for: ffmpeg can
+# exit before its last line reaches the file, and the fallback below then
+# misses the decode error it is looking for.
+mkfifo "$FF_ERR.pipe"
+_run() {
+    tee "$FF_ERR" < "$FF_ERR.pipe" >&2 &
+    local tee_pid=$!
+    "$REAL_FFMPEG" "$@" 2> "$FF_ERR.pipe" &
+    FF_PID=$!
+    trap 'CANCELLED=true; kill -TERM "$FF_PID" 2>/dev/null' TERM INT
+    wait "$FF_PID"
+    STATUS=$?
+    wait "$tee_pid"
+    trap - TERM INT
+}
+_run "${RUN_ARGS[@]}"
+if [[ $STATUS -ne 0 && "$GPU_TONEMAP" == true && "$CANCELLED" == false ]]; then
+    echo "[immich-accelerator] GPU tone mapping failed; retrying with Immich's own filters" >&2
+    _run "${FALLBACK_ARGS[@]}"
+fi
 [[ $STATUS -eq 0 ]] && exit 0
 
 # ffmpeg's HEVC decoder can hard-reject a stream that macOS's AVFoundation

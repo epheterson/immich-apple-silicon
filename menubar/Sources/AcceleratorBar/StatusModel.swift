@@ -434,14 +434,16 @@ final class StatusModel: ObservableObject {
     nonisolated static let encodingPresets: [(name: String, switches: [String: Bool])] = [
         ("software", ["IMMICH_ACCEL_HW_DECODE": false,
                       "IMMICH_ACCEL_HW_VIDEO": false,
-                      "IMMICH_ACCEL_HW_AUDIO": false]),
+                      "IMMICH_ACCEL_HW_AUDIO": false,
+                      "IMMICH_ACCEL_HW_TONEMAP": false]),
         ("hardware", ["IMMICH_ACCEL_HW_DECODE": true,
                       "IMMICH_ACCEL_HW_VIDEO": true,
-                      "IMMICH_ACCEL_HW_AUDIO": true]),
+                      "IMMICH_ACCEL_HW_AUDIO": true,
+                      "IMMICH_ACCEL_HW_TONEMAP": false]),
     ]
 
     /// Switches that are off unless asked for, because they change output.
-    nonisolated static let encodingDefaultOff: Set<String> = ["IMMICH_ACCEL_HW_AUDIO"]
+    nonisolated static let encodingDefaultOff: Set<String> = ["IMMICH_ACCEL_HW_AUDIO", "IMMICH_ACCEL_HW_TONEMAP"]
 
     /// Whether one switch reads as on.
     ///

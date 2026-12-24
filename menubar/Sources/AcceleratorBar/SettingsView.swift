@@ -87,6 +87,7 @@ struct SettingsView: View {
     @State private var hardwareDecodeOn = true
     @State private var hardwareVideoOn = true
     @State private var hardwareAudioOn = false
+    @State private var hardwareTonemapOn = false
     @State private var applyingSwitch: String?
     @State private var encodingError: String?
     // Saved-but-not-live. A separate channel from encodingError on
@@ -227,6 +228,7 @@ struct SettingsView: View {
         hardwareDecodeOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_DECODE", config)
         hardwareVideoOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_VIDEO", config)
         hardwareAudioOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_AUDIO", config)
+        hardwareTonemapOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_TONEMAP", config)
         // Off the main thread: this shells out to brew, which on a cold cache
         // takes seconds, and the window must not wait on it to draw.
         Task { updatesBlocked = await Actions.brewRefusesTap() }
@@ -369,6 +371,9 @@ struct SettingsView: View {
                                    "Video Encoding", "H.264 and HEVC on VideoToolbox")
                     encodingToggle("hardware-audio", $hardwareAudioOn,
                                    "Audio Encoding", "AAC on AudioToolbox")
+                    encodingToggle("hardware-tonemap", $hardwareTonemapOn,
+                                   "HDR Tone Mapping",
+                                   "On the GPU. May vary slightly from Immich")
                 }
 
                 compareSection
@@ -670,6 +675,7 @@ struct SettingsView: View {
         hardwareDecodeOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_DECODE", config)
         hardwareVideoOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_VIDEO", config)
         hardwareAudioOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_AUDIO", config)
+        hardwareTonemapOn = StatusModel.encodingSwitchOn("IMMICH_ACCEL_HW_TONEMAP", config)
         savedEngine = (config["ml_engine"] as? String) ?? "native"
         engine = savedEngine
     }

@@ -85,7 +85,7 @@ class ImmichAccelerator < Formula
     sha256 "${ML_SHA}"
   end
 ${NATIVE_RESOURCE}${NATIVE_CORE_RESOURCE}${SERVICE_RESOURCE}
-  depends_on :macos
+  depends_on macos: :sequoia
   depends_on arch: :arm64
   # node@24 is the keg-only LTS that satisfies Immich's
   # engines.node pin. The default node formula tracks
