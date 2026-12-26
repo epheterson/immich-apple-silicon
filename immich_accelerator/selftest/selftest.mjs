@@ -249,6 +249,32 @@ await check('job_retry', async () => {
     return 'patched';
 });
 
+// --- External libraries ----------------------------------------------------
+
+// Every file the scan misses is moved to the trash, so subfolders must be
+// read, and in the byte order Immich compares with the database's. Before
+// 4.0 the scan had no ordered walk and needs no shim.
+await check('library_scan', async () => {
+    const storage = await repo('repositories/storage.repository.js', 'StorageRepository');
+    if (typeof storage.walkOrdered !== 'function') return 'no ordered walk in this Immich';
+    const root = path.join(work, 'library');
+    const expected = ['a-b/1.jpg', 'a/deep/2.jpg', 'top.jpg'].map((f) => path.join(root, f));
+    for (const file of expected) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '');
+    }
+    const files = [];
+    const modified = [];
+    for await (const batch of storage.walkOrdered({ pathsToCrawl: [root], exclusionPatterns: [], includeHidden: false })) {
+        files.push(...batch.files);
+        modified.push(...batch.modified);
+    }
+    expect(files.join() === expected.join(),
+        `scan found ${files.length} of ${expected.length} files, or out of order; Immich would trash the rest`);
+    expect(modified.every((ms, i) => ms === fs.statSync(files[i]).mtime.getTime()), 'wrong modified times');
+    return `${files.length} files in nested folders`;
+});
+
 fs.rmSync(work, { recursive: true, force: true });
 console.log('SELFTEST ' + JSON.stringify({ checks }));
 process.exit(0);

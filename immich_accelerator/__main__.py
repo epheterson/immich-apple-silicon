@@ -263,6 +263,10 @@ def _preload_worker_shims(env: dict) -> None:
     # Immich's source is untouched.
     _preload_node_shim(env, "job_retry_shim.js")
 
+    # library walk shim: Immich 4.0's library scan cannot open subfolders on
+    # macOS, so it marks every file in them missing and trashes it.
+    _preload_node_shim(env, "library_walk_shim.js")
+
 
 # The self-test (hooks/selftest.mjs) asks each shim whether it still reaches
 # the Immich code it exists for, by running Immich's own modules with the

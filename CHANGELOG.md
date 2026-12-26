@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.21.1 - 2026-12-26
+
+### Fixed
+- **External library scans no longer trash photos in subfolders with Immich 4.0.** Immich 4.0's new library scan can't open subfolders on macOS, so it marked every photo and video in them as missing and moved them to the trash. If you run Immich 4.x with an external library, upgrade now and don't empty Immich's trash. After upgrading, run Scan All Libraries under External Libraries, or wait for the nightly scan: files that are still on disk come back with their albums, faces and favorites. Immich removes trashed items for good after 30 days by default, or at the next nightly cleanup if its trash is turned off. Your original files are not touched. The self-test now scans a nested folder.
+
 ## 1.21.0 - 2026-12-22
 
 ### Added

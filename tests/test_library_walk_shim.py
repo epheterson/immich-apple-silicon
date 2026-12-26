@@ -1,0 +1,100 @@
+"""Immich 4.0's library scan on macOS: @immich/walkrs walkOrdered() cannot open
+subfolders there, and Immich trashes every file the scan misses."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SHIM = Path(__file__).parent.parent / "immich_accelerator" / "hooks" / "library_walk_shim.js"
+
+# walk() reports unordered batches; walkOrdered() is the broken one.
+FAKE = """
+export class Matcher {}
+export async function* walk(options) {
+  yield { files: options.files.slice(0, 2), errors: [] };
+  yield { files: options.files.slice(1), errors: [{ message: 'denied' }] };
+}
+export function walkOrdered() { throw new Error('the real walkOrdered ran'); }
+"""
+
+APP = """
+import { Matcher, walk, walkOrdered } from '@immich/walkrs';
+const out = { matcher: typeof Matcher, walk: typeof walk, files: [], modified: [], errors: [], batches: 0 };
+for await (const b of walkOrdered({ files: JSON.parse(process.argv[2]) })) {
+  out.batches++;
+  for (const k of ['files', 'modified', 'errors']) out[k].push(...b[k]);
+}
+console.log('RESULT' + JSON.stringify(out));
+"""
+
+
+def _walk(tmp_path: Path, files: list[Path]) -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    probe = "process.exit(typeof require('module').registerHooks === 'function' ? 0 : 1)"
+    if subprocess.run([node, "-e", probe]).returncode != 0:
+        pytest.skip("this node has no module.registerHooks")
+    app = tmp_path / "app"
+    pkg = app / "node_modules" / "@immich" / "walkrs"
+    pkg.mkdir(parents=True)
+    (pkg / "package.json").write_text(
+        '{"name": "@immich/walkrs", "type": "module", "exports": "./index.js"}'
+    )
+    (pkg / "index.js").write_text(FAKE)
+    (app / "package.json").write_text('{"type": "module"}')
+    (app / "app.js").write_text(APP)
+    proc = subprocess.run(
+        [node, "--require", str(SHIM), "app.js", json.dumps([str(f) for f in files])],
+        capture_output=True, text=True, timeout=60, cwd=app,
+    )
+    line = [x for x in proc.stdout.splitlines() if x.startswith("RESULT")]
+    assert line, f"app produced no result:\n{proc.stdout}\n{proc.stderr}"
+    return json.loads(line[0][len("RESULT"):])
+
+
+def test_walk_ordered_is_rebuilt_from_walk(tmp_path):
+    """Each file once, in UTF-8 byte order (an emoji sorts after U+FF5E, which
+    JavaScript's own string order gets wrong), with its modified time."""
+    names = ["b.jpg", "a/2.jpg", "a-b/1.jpg", "\U0001f600.jpg", "\uff5e.jpg"]
+    files = [tmp_path / "lib" / n for n in names]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"")
+    out = _walk(tmp_path, files)
+    assert out["files"] == sorted((str(f) for f in files), key=lambda p: p.encode())
+    assert len(out["modified"]) == len(files)
+    for path, ms in zip(out["files"], out["modified"]):
+        assert abs(ms - Path(path).stat().st_mtime_ns / 1e6) <= 1
+    assert out["errors"] == [{"message": "denied"}]
+    assert out["matcher"] == out["walk"] == "function"
+
+
+def test_large_libraries_come_in_batches(tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    files = [lib / f"{i}.jpg" for i in range(2500)]
+    for f in files:
+        f.write_bytes(b"")
+    out = _walk(tmp_path, files)
+    assert len(out["files"]) == 2500
+    assert out["batches"] == 4  # one of errors, three of files
+
+
+def test_file_gone_before_stat_is_reported_not_fatal(tmp_path):
+    here = tmp_path / "here.jpg"
+    here.write_bytes(b"")
+    out = _walk(tmp_path, [here, tmp_path / "gone.jpg"])
+    assert out["files"] == [str(here)]
+    assert [e.get("path") for e in out["errors"]] == [None, str(tmp_path / "gone.jpg")]
+
+
+def test_worker_preloads_the_shim():
+    from immich_accelerator.__main__ import _preload_worker_shims
+
+    env: dict = {}
+    _preload_worker_shims(env)
+    assert str(SHIM) in env["NODE_OPTIONS"]
