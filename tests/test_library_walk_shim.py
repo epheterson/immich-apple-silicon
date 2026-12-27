@@ -21,9 +21,10 @@ export function walkOrdered() { throw new Error('the real walkOrdered ran'); }
 """
 
 APP = """
+import { readFileSync } from 'node:fs';
 import { Matcher, walk, walkOrdered } from '@immich/walkrs';
 const out = { matcher: typeof Matcher, walk: typeof walk, files: [], modified: [], errors: [], batches: 0 };
-for await (const b of walkOrdered({ files: JSON.parse(process.argv[2]) })) {
+for await (const b of walkOrdered({ files: JSON.parse(readFileSync(0, 'utf8')) })) {
   out.batches++;
   for (const k of ['files', 'modified', 'errors']) out[k].push(...b[k]);
 }
@@ -48,7 +49,7 @@ def _walk(tmp_path: Path, files: list[Path]) -> dict:
     (app / "package.json").write_text('{"type": "module"}')
     (app / "app.js").write_text(APP)
     proc = subprocess.run(
-        [node, "--require", str(SHIM), "app.js", json.dumps([str(f) for f in files])],
+        [node, "--require", str(SHIM), "app.js"], input=json.dumps([str(f) for f in files]),
         capture_output=True, text=True, timeout=60, cwd=app,
     )
     line = [x for x in proc.stdout.splitlines() if x.startswith("RESULT")]
