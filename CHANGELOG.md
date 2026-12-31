@@ -3,7 +3,7 @@
 ## 1.21.2 - 2026-12-30
 
 ### Changed
-- **A library scan now stops instead of trashing files it couldn't read.** With Immich 4.0 and later, a folder that can't be read (permissions, a network share dropping) made the scan treat every file under it as missing and move them to the trash. Docker Immich still does this. The accelerator now fails that library's scan with an error naming the folder, and also when none of the library's import folders can be read. If a folder is never meant to be read, add it to the library's exclusion patterns. If only some of a library's import folders are missing, their files are still trashed.
+- **A library scan now stops instead of trashing files it couldn't read.** With Immich 4.0 and later, a folder that can't be read (permissions, or an error from a network share) made the scan treat every file under it as missing and move them to the trash. Docker Immich still does this. The accelerator now fails that library's scan with an error naming the folder, and also when none of the library's import folders can be read. If a folder is never meant to be read, add it to the library's exclusion patterns. Two cases still trash files, as in Docker: when only some of a library's import folders are missing or unreadable, and when an unmounted drive leaves an empty folder behind. A library with no import folders now logs this error at each scan.
 
 ## 1.21.1 - 2026-12-26
 

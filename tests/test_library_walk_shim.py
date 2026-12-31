@@ -31,6 +31,7 @@ try {
   }
 } catch (error) {
   out.thrown = error.message;
+  out.name = error.name;
 }
 console.log('RESULT' + JSON.stringify(out));
 """
@@ -117,6 +118,7 @@ def test_scan_stops_rather_than_hide_what_it_cannot_read(tmp_path, errors, paths
     here.write_bytes(b"")
     out = _walk(tmp_path, [here], errors=errors, paths=paths)
     assert says in out["thrown"]
+    assert out["name"] == "UnrecoverableError"  # or the retry shim never gives up
     assert out["files"] == [] and out["batches"] == 0
 
 

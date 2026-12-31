@@ -51,6 +51,10 @@ export async function* walkOrdered(options) {
     }
 }
 
+// The name keeps BullMQ from retrying: job_retry_shim.js retries forever, and
+// each night's failed scan would join the others. The next scan is the retry.
 function stopped(why) {
-    return new Error(`Library scan stopped, so that nothing is trashed by mistake: ${why}`);
+    const error = new Error(`Library scan stopped, so that nothing is trashed by mistake: ${why}`);
+    error.name = 'UnrecoverableError';
+    return error;
 }
